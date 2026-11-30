@@ -117,9 +117,8 @@ struct windows_view {
     std::vector<UINT> claimed_keys; // Keys whose press the host kept from the page, whose release the page must not get either.
     EventRegistrationToken navigation_starting{};
     EventRegistrationToken frame_navigation_starting{};
-    // The main-frame navigation that the host refused last, without its fragment, and when it did.
-    std::string refused_navigation;
-    ULONGLONG refused_navigation_time{};
+    // The navigations that the host refused recently, without their fragment, and when it did.
+    std::vector<std::pair<std::string, ULONGLONG>> refused_navigations;
     EventRegistrationToken navigation_completed{};
     EventRegistrationToken content_loading{};
     EventRegistrationToken source_changed{};
@@ -738,25 +737,50 @@ struct navigation_decision_context {
 // WebView2 asks about the request right after the navigation, so the request of a navigation that was just refused is
 // answered by the host instead of being sent. Nothing but that request follows a refusal so closely.
 constexpr ULONGLONG refused_navigation_lifetime = 10000;
+constexpr size_t max_refused_navigations = 32;
 
 std::string_view without_fragment(std::string_view uri) noexcept { return uri.substr(0, uri.find('#')); }
+
+void prune_refused_navigations(windows_view* state, ULONGLONG now) noexcept {
+    auto& entries = state->refused_navigations;
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+        [now](const auto& entry) { return now - entry.second > refused_navigation_lifetime; }), entries.end());
+}
 
 void remember_navigation(neoastra_view_t* view, const std::string& uri, bool refused) noexcept {
     auto* state = static_cast<windows_view*>(view->platform);
     if (!state) return;
-    state->refused_navigation.clear();
-    if (!refused) return;
-    try { state->refused_navigation = without_fragment(uri); } catch (...) { }
-    state->refused_navigation_time = GetTickCount64();
+    const auto now = GetTickCount64();
+    prune_refused_navigations(state, now);
+    const auto normalized = without_fragment(uri);
+    if (!refused) {
+        auto& entries = state->refused_navigations;
+        entries.erase(std::remove_if(entries.begin(), entries.end(),
+            [normalized](const auto& entry) { return entry.first == normalized; }), entries.end());
+        return;
+    }
+    try {
+        if (state->refused_navigations.size() >= max_refused_navigations) {
+            state->refused_navigations.erase(state->refused_navigations.begin());
+        }
+        state->refused_navigations.emplace_back(std::string(normalized), now);
+    } catch (...) { }
 }
 
-// Whether a document is requested for the navigation that the host refused last. That navigation has one request.
+// Whether a document is requested for a navigation that the host refused recently. Each refused navigation has one request.
 bool take_refused_navigation(neoastra_view_t* view, std::string_view uri) noexcept {
     auto* state = static_cast<windows_view*>(view->platform);
-    if (!state || state->refused_navigation.empty()) return false;
-    const bool refused = GetTickCount64() - state->refused_navigation_time <= refused_navigation_lifetime && state->refused_navigation == without_fragment(uri);
-    if (refused) state->refused_navigation.clear();
-    return refused;
+    if (!state || state->refused_navigations.empty()) return false;
+    const auto now = GetTickCount64();
+    prune_refused_navigations(state, now);
+    const auto normalized = without_fragment(uri);
+    for (auto it = state->refused_navigations.begin(); it != state->refused_navigations.end(); ++it) {
+        if (it->first == normalized) {
+            state->refused_navigations.erase(it);
+            return true;
+        }
+    }
+    return false;
 }
 
 struct script_dialog_context { ComPtr<ICoreWebView2ScriptDialogOpeningEventArgs> args; ComPtr<ICoreWebView2Deferral> deferral; };
@@ -919,64 +943,66 @@ HRESULT register_view_focus(neoastra_view_t* view, windows_view* state) {
     return result;
 }
 
+HRESULT handle_navigation_starting(neoastra_view_t* view, ICoreWebView2NavigationStartingEventArgs* args, bool is_main_frame) {
+    // A released or torn-down view settles a decision as NeoAstra's default would: returning with
+    // the arguments untouched would let WebView2 apply its own (popup, download UI, prompt, dialog).
+    neo_retain_guard owner(view);
+    if (!owner || view->ui_destroyed.load(std::memory_order_acquire)) { args->put_Cancel(TRUE); return S_OK; }
+    LPWSTR raw_uri{};
+    BOOL user_initiated{};
+    BOOL redirected{};
+    args->get_Uri(&raw_uri);
+    args->get_IsUserInitiated(&user_initiated);
+    args->get_IsRedirected(&redirected);
+    auto uri = take_string(raw_uri);
+    const auto kind = navigation_kind(args);
+    if (neo_refuses_navigation(view, kind)) {
+        args->put_Cancel(TRUE);
+        remember_navigation(view, uri, true);
+        return S_OK;
+    }
+
+    auto context = std::make_unique<navigation_decision_context>();
+    context->args = args;
+    context->view = view;
+    context->uri = uri;
+    auto* decision = new neoastra_decision;
+    neo_configure_decision(decision, view, NEOASTRA_DECISION_NAVIGATION, NEOASTRA_DECISION_ALLOW);
+    decision->completion = navigation_decided;
+    decision->completion_context = context.release();
+    decision->external_uri = uri;
+    neo_emit_view(view, NEOASTRA_EVENT_NAVIGATION_REQUESTED, 0, nullptr, &uri,
+                  (is_main_frame ? NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME : 0) |
+                      (user_initiated && !redirected ? NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED : 0) | kind,
+                  0, decision);
+    const auto decision_state = decision->state.load(std::memory_order_acquire);
+    // NavigationStarting has no WebView2 deferral API. A managed handler may
+    // defer the portable decision, but WebView2 requires the final Cancel
+    // value before this callback returns, so apply the safe default here.
+    if (decision_state == neo_decision_state::pending || decision_state == neo_decision_state::deferred) {
+        neoastra_decision_response_t response{};
+        response.size = sizeof(response);
+        response.version = 1;
+        response.action = decision->default_action;
+        neoastra_decision_complete(decision, &response, nullptr);
+    }
+    const auto allowed = decision->resolved_action.load(std::memory_order_acquire) == NEOASTRA_DECISION_ALLOW;
+    decision->release();
+    if (is_main_frame && allowed) neo_emit_view(view, NEOASTRA_EVENT_NAVIGATION_STARTED, 0, nullptr, &uri, 1);
+    return S_OK;
+}
+
 HRESULT register_view_events(neoastra_view_t* view, windows_view* state) {
     state->events_registered = true;
     HRESULT result = state->core->add_NavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>([view](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-            // A released or torn-down view settles a decision as NeoAstra's default would: returning with
-            // the arguments untouched would let WebView2 apply its own (popup, download UI, prompt, dialog).
-            neo_retain_guard owner(view);
-            if (!owner || view->ui_destroyed.load(std::memory_order_acquire)) { args->put_Cancel(TRUE); return S_OK; }
-            LPWSTR raw_uri{};
-            BOOL user_initiated{};
-            BOOL redirected{};
-            args->get_Uri(&raw_uri);
-            args->get_IsUserInitiated(&user_initiated);
-            args->get_IsRedirected(&redirected);
-            auto uri = take_string(raw_uri);
-            const auto kind = navigation_kind(args);
-            if (neo_refuses_navigation(view, kind)) {
-                args->put_Cancel(TRUE);
-                remember_navigation(view, uri, true);
-                return S_OK;
-            }
-
-            auto context = std::make_unique<navigation_decision_context>();
-            context->args = args;
-            context->view = view;
-            context->uri = uri;
-            auto* decision = new neoastra_decision;
-            neo_configure_decision(decision, view, NEOASTRA_DECISION_NAVIGATION, NEOASTRA_DECISION_ALLOW);
-            decision->completion = navigation_decided;
-            decision->completion_context = context.release();
-            decision->external_uri = uri;
-            neo_emit_view(view, NEOASTRA_EVENT_NAVIGATION_REQUESTED, 0, nullptr, &uri,
-                          NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME | (user_initiated && !redirected ? NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED : 0) | kind, 0, decision);
-            const auto decision_state = decision->state.load(std::memory_order_acquire);
-            // NavigationStarting has no WebView2 deferral API. A managed handler may
-            // defer the portable decision, but WebView2 requires the final Cancel
-            // value before this callback returns, so apply the safe default here.
-            if (decision_state == neo_decision_state::pending || decision_state == neo_decision_state::deferred) {
-                neoastra_decision_response_t response{};
-                response.size = sizeof(response);
-                response.version = 1;
-                response.action = decision->default_action;
-                neoastra_decision_complete(decision, &response, nullptr);
-            }
-            const auto allowed = decision->resolved_action.load(std::memory_order_acquire) == NEOASTRA_DECISION_ALLOW;
-            decision->release();
-            if (allowed) neo_emit_view(view, NEOASTRA_EVENT_NAVIGATION_STARTED, 0, nullptr, &uri, 1);
-            return S_OK;
+            return handle_navigation_starting(view, args, true);
         }).Get(), &state->navigation_starting);
     if (FAILED(result)) return result;
 
-    // The navigations of the other frames are not reported to the host. One that walks the history is refused like that of the main frame.
     result = state->core->add_FrameNavigationStarting(
         Callback<ICoreWebView2NavigationStartingEventHandler>([view](ICoreWebView2*, ICoreWebView2NavigationStartingEventArgs* args) -> HRESULT {
-            neo_retain_guard owner(view);
-            if (!owner || view->ui_destroyed.load(std::memory_order_acquire)) { args->put_Cancel(TRUE); return S_OK; }
-            if (neo_refuses_navigation(view, navigation_kind(args))) args->put_Cancel(TRUE);
-            return S_OK;
+            return handle_navigation_starting(view, args, false);
         }).Get(), &state->frame_navigation_starting);
     if (FAILED(result)) return result;
 
@@ -1074,13 +1100,24 @@ HRESULT register_view_events(neoastra_view_t* view, windows_view* state) {
         }).Get(), &state->history_changed);
     if (FAILED(result)) return result;
 
+    // Request source kinds ensure cross-origin iframes (OOPIFs) and workers also receive WebResourceRequested
+    // for custom schemes and refused document navigations.
+    ComPtr<ICoreWebView2_22> core22;
+    state->core.As(&core22);
+    auto add_resource_filter = [&](LPCWSTR filter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT context) -> HRESULT {
+        if (core22) {
+            return core22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+                filter, context, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL);
+        }
+        return state->core->AddWebResourceRequestedFilter(filter, context);
+    };
     for (const auto& scheme : view->environment->custom_schemes) {
         const auto filter = widen(scheme.name + ":*");
-        result = state->core->AddWebResourceRequestedFilter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+        result = add_resource_filter(filter.c_str(), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
         if (FAILED(result)) return result;
     }
     // Every document, for the request of a navigation that the host refuses.
-    result = state->core->AddWebResourceRequestedFilter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
+    result = add_resource_filter(L"*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
     if (FAILED(result)) return result;
     result = state->core->add_WebResourceRequested(
         Callback<ICoreWebView2WebResourceRequestedEventHandler>([view](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {

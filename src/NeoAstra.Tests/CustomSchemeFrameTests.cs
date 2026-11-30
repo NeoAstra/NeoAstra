@@ -108,6 +108,67 @@ public sealed class CustomSchemeFrameTests
         customSchemes: [NeoCustomScheme.Application("app", application), NeoCustomScheme.Create("mcpapp", views), NeoCustomScheme.Create("ui", ui)]);
     }
 
+    [TestMethod]
+    public async Task AFrameOfAnotherCustomSchemeLoadsItsOwnSubresources()
+    {
+        var application = new HeaderSite("app");
+        application.Add("index.html", "text/html; charset=utf-8",
+            """
+            <!doctype html><title>Host</title>
+            <script>
+              globalThis.report = null;
+              window.addEventListener('message', event => { globalThis.report = { origin: event.origin, data: event.data }; });
+            </script>
+            <iframe src="artifact://copy-a/v/tok/index.html" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+            """,
+            new Dictionary<string, string> { ["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src artifact:" });
+
+        var artifact = new HeaderSite("artifact");
+        var headers = new Dictionary<string, string>
+        {
+            ["Content-Security-Policy"] = "default-src 'none'; script-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; frame-ancestors app://neoastra",
+            ["Cross-Origin-Opener-Policy"] = "same-origin",
+            ["Cross-Origin-Resource-Policy"] = "same-origin",
+            ["Cache-Control"] = "no-store",
+            ["X-Content-Type-Options"] = "nosniff",
+        };
+        artifact.Add("v/tok/index.html", "text/html; charset=utf-8",
+            """
+            <!doctype html><head><script src="/v/tok/helper.js"></script></head><body>
+            <script>
+              (async () => {
+                let fetched = null;
+                try { const r = await fetch('/v/tok/data.json'); fetched = r.status + ':' + await r.text(); } catch (e) { fetched = 'ERR:' + e.message; }
+                let workerReply = null;
+                try {
+                  workerReply = await new Promise((resolve, reject) => {
+                    const w = new Worker('/v/tok/worker.js');
+                    w.onmessage = e => { w.terminate(); resolve(e.data); };
+                    w.onerror = e => { w.terminate(); reject(new Error(e.message || 'worker error')); };
+                    w.postMessage('ping');
+                  });
+                } catch (e) { workerReply = 'ERR:' + e.message; }
+                parent.postMessage({ helper: globalThis.helperLoaded === true, fetched, workerReply }, '*');
+              })();
+            </script></body>
+            """, headers);
+        artifact.Add("v/tok/helper.js", "text/javascript; charset=utf-8", "globalThis.helperLoaded = true;", headers);
+        artifact.Add("v/tok/data.json", "application/json; charset=utf-8", "{\"ok\":true}", headers);
+        artifact.Add("v/tok/worker.js", "text/javascript; charset=utf-8", "onmessage = () => postMessage('pong');", headers);
+
+        await LiveBrowser.RunAsync(new Dictionary<string, string>(), async session =>
+        {
+            await session.NavigateAsync("index.html");
+            session.Stage = "subresources inside a cross-origin custom-scheme iframe";
+            await session.WaitUntilAsync("globalThis.report !== null");
+            var report = await session.View.EvaluateScriptAsync("JSON.stringify(globalThis.report)", session.CancellationToken);
+            Assert.AreEqual("\"artifact://copy-a\"", await session.View.EvaluateScriptAsync("globalThis.report.origin", session.CancellationToken), report);
+            Assert.AreEqual("true", await session.View.EvaluateScriptAsync("globalThis.report.data.helper === true", session.CancellationToken), report);
+            Assert.AreEqual("\"200:{\\\"ok\\\":true}\"", await session.View.EvaluateScriptAsync("globalThis.report.data.fetched", session.CancellationToken), report);
+            Assert.AreEqual("\"pong\"", await session.View.EvaluateScriptAsync("globalThis.report.data.workerReply", session.CancellationToken), report);
+        }, customSchemes: [NeoCustomScheme.Application("app", application), NeoCustomScheme.Create("artifact", artifact)]);
+    }
+
     private static async Task<NeoWebMessageReceivedEventArgs> WaitForMessageAsync(ConcurrentQueue<NeoWebMessageReceivedEventArgs> messages, string kind, CancellationToken cancellationToken)
     {
         while (true)

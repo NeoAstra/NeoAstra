@@ -401,13 +401,6 @@ checks that have not been run. Remove an entry when it is done. What an applicat
   without a click on Windows; `NeoAutomation` evaluates scripts as well. A candidate, not tried: the
   DevTools protocol method `Runtime.evaluate` with `userGesture: false`, reached through
   `CallDevToolsProtocolMethod`, which the entry on Promise results above names too.
-- **Windows: the navigation of a subframe is not reported.** The WebView2 backend listens to
-  `NavigationStarting` of the top-level document and has no handler for the event of frames
-  (`FrameNavigationStarting`): a click on a link in an `<iframe>` loaded the address in the frame and
-  raised no `NavigationRequested`, so the policy of `NeoApp`, which cancels the navigation of a
-  subframe that leaves the origin of the application on macOS, does not on Windows. To do: raise the
-  request without `NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME` for frames, honor the decision, and answer
-  the request of a refused one as `take_refused_navigation` does for the top-level document.
 - **macOS: the redirect of a clicked link is reported like the link.** WKWebView asks about the
   redirect with the same navigation type and mouse button, so `IsUserInitiated` is `true` for it.
   WebKit has `_isRedirect` and `_isUserInitiated` on `WKNavigationAction`, which are private and were

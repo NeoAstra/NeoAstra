@@ -37,7 +37,7 @@ assuming that every browser engine supports every portable event.
 | User gesture of a navigation or new-window request (`IsUserInitiated`) | Reported by the engine; a script of the host counts as one | Only a link that the user clicked or activated with Enter | Reported by the engine |
 | Link activation of a request (`IsLinkActivation`) | Not exposed | Available | Available |
 | Redirect told apart from a user-initiated navigation | Available | Not exposed | Available |
-| Navigation request for a link in a subframe | Not raised | Available | Raised as one of the main frame |
+| Navigation request for a link in a subframe | Available | Available | Raised as one of the main frame |
 | Microphone or camera of a page (`getUserMedia`) | Available | Available from macOS 12, in an application whose bundle says why it wants the device | Available |
 | Origin of a permission request (`NeoPermissionRequest.Origin`) | The document that asks | The top document of the view | The page of the view for a microphone or a camera; none for the other kinds |
 | User action of a permission request (`NeoPermissionRequest.IsUserInitiated`) | Reported by the engine | Not exposed; always `false` | Not exposed; always `false` |

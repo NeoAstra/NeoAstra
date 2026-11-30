@@ -80,6 +80,63 @@ public sealed class NavigationRequestTests
     }
 
     [TestMethod]
+    public async Task ARefusedSubframeNavigationIsReportedAndNotRequestedByTheView()
+    {
+        using var server = new LoopbackServer();
+        var hostHtml = $"""
+            <!doctype html><title>Host</title>
+            <script>
+              globalThis.messages = [];
+              window.addEventListener('message', event => globalThis.messages.push(event.data));
+            </script>
+            <iframe id="child" src="artifact://copy-a/frame.html" sandbox="allow-scripts allow-same-origin allow-forms"></iframe>
+            """;
+        var frameHtml = $$"""
+            <!doctype html><title>Frame</title>
+            <script>
+              parent.postMessage('frame-loaded', '*');
+              setTimeout(() => { location.href = '{{server.Origin}}/refused-subframe#frag'; }, 30);
+              setTimeout(() => { location.href = 'artifact://copy-a/second.html'; }, 250);
+            </script>
+            """;
+        const string secondHtml = "<!doctype html><title>Second</title><script>parent.postMessage('second-loaded', '*');</script>";
+        var app = new StaticSchemeProvider("app", new Dictionary<string, string> { ["/host.html"] = hostHtml });
+        var artifact = new StaticSchemeProvider("artifact", new Dictionary<string, string>
+        {
+            ["/frame.html"] = frameHtml,
+            ["/second.html"] = secondHtml,
+        });
+
+        await LiveBrowser.RunAsync(new Dictionary<string, string>(), async session =>
+        {
+            var view = session.View;
+            var requests = new ConcurrentQueue<NeoNavigationRequest>();
+            view.NavigationRequested = request =>
+            {
+                if (request.IsMainFrame && request.Uri.Scheme == "app") return ValueTask.FromResult(NeoNavigationDecision.Allow);
+                requests.Enqueue(request);
+                return ValueTask.FromResult(!request.IsMainFrame && request.Uri.Scheme == "artifact" ? NeoNavigationDecision.Allow : NeoNavigationDecision.Cancel);
+            };
+            await session.NavigateAsync("host.html");
+
+            session.Stage = "a refused navigation inside a subframe";
+            NeoNavigationRequest refused;
+            do
+            {
+                refused = await WaitForRequestAsync(requests, session.CancellationToken);
+            }
+            while (refused.Uri.Scheme == "artifact");
+
+            Assert.IsFalse(refused.IsMainFrame, "A subframe navigation must report IsMainFrame == false.");
+            Assert.AreEqual("/refused-subframe", refused.Uri.AbsolutePath);
+
+            session.Stage = "the allowed sibling navigation after the refusal";
+            await session.WaitUntilAsync("globalThis.messages.includes('second-loaded')");
+            Assert.IsEmpty(server.Requests, $"The refused subframe navigation reached the server: {string.Join(", ", server.Requests)}");
+        }, customSchemes: [NeoCustomScheme.Application("app", app), NeoCustomScheme.Create("artifact", artifact)]);
+    }
+
+    [TestMethod]
     public async Task AScriptThatActsOnItsOwnIsNotUserInitiated()
     {
         const string page = """
@@ -142,6 +199,17 @@ public sealed class NavigationRequestTests
         NeoNavigationRequest? request;
         while (!requests.TryDequeue(out request)) await Task.Delay(20, cancellationToken);
         return request;
+    }
+
+    private sealed class StaticSchemeProvider(string scheme, IReadOnlyDictionary<string, string> pages) : INeoResourceProvider
+    {
+        public NeoResourceResponse? GetResponse(NeoResourceRequest request)
+        {
+            if (request.Uri.Scheme != scheme) return NeoResourceResponse.Empty(400, "Bad Request");
+            return pages.TryGetValue(request.Uri.AbsolutePath, out var html)
+                ? NeoResourceResponse.FromBytes(Encoding.UTF8.GetBytes(html), "text/html; charset=utf-8")
+                : NeoResourceResponse.Empty(404, "Not Found");
+        }
     }
 
     /// <summary>A web server on the loopback interface that records what it is asked for.</summary>
