@@ -24,6 +24,7 @@ SAFE_OUTCOMES = {
 }
 
 GUARD = re.compile(r"if \(!owner \|\| view->ui_destroyed\.load\(std::memory_order_acquire\)\)\s*(\{[^}]*\}|return S_OK;)")
+HELPER_CALL = re.compile(r"return\s+([a-zA-Z_][a-zA-Z0-9_]*)\(\s*view\s*,\s*args\b")
 
 
 class WindowsHandlerGuardTests(unittest.TestCase):
@@ -33,12 +34,18 @@ class WindowsHandlerGuardTests(unittest.TestCase):
             with self.subTest(event=event):
                 registration = backend.find(f"->add_{event}(")
                 self.assertNotEqual(-1, registration, f"add_{event} registration not found")
-                guard = GUARD.search(backend, registration)
-                self.assertIsNotNone(guard, f"add_{event} has no released-view guard")
-                assert guard is not None
                 next_registration = backend.find("->add_", registration + 1)
-                self.assertTrue(next_registration == -1 or guard.start() < next_registration,
-                                f"the first released-view guard after add_{event} belongs to another handler")
+                handler_end = len(backend) if next_registration == -1 else next_registration
+                guard = GUARD.search(backend, registration, handler_end)
+                if guard is None:
+                    helper_call = HELPER_CALL.search(backend, registration, handler_end)
+                    self.assertIsNotNone(helper_call, f"add_{event} has no released-view guard")
+                    assert helper_call is not None
+                    helper_def = backend.find(f"HRESULT {helper_call.group(1)}(")
+                    self.assertNotEqual(-1, helper_def, f"helper {helper_call.group(1)} for add_{event} not found")
+                    guard = GUARD.search(backend, helper_def)
+                    self.assertIsNotNone(guard, f"helper {helper_call.group(1)} for add_{event} has no released-view guard")
+                assert guard is not None
                 body = guard.group(1)
                 for outcome in outcomes:
                     self.assertIn(outcome, body, f"add_{event} returns without {outcome} for a released view")
