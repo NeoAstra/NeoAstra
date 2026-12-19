@@ -38,9 +38,6 @@ jobs:
     name: Mobile samples and template (iOS simulator, Android)
     # The iOS workload of .NET 11 binds the iOS 27 SDK, which only Xcode 27 has; this image is a preview of GitHub.
     runs-on: xcode-27
-    # The image defaults to Xcode 27.1; the iOS workload of .NET 11.0.100 binds the iOS 27.2 SDK of Xcode 27.2.
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: lukka/get-cmake@latest
@@ -72,6 +69,19 @@ jobs:
       - name: Install the iOS and Android workloads
         working-directory: samples/mobile
         run: dotnet workload install ios android
+      # The image defaults to an older Xcode than the one whose iOS SDK the workload binds, and a later workload binds a later
+      # SDK: the workload of .NET 11.0.100 bound iOS 27.2 and the one of 11.0.101 binds iOS 27.3. Select the Xcode of the
+      # newest iOS SDK pack that the workload installed, which is the SDK that net11.0-ios builds with.
+      - name: Select the Xcode of the iOS workload
+        run: |
+          sdk=$(ls "$DOTNET_ROOT/packs" | sed -n 's/^Microsoft\.iOS\.Sdk\.net[0-9.]*_\([0-9][0-9.]*\)$/\1/p' | sort -t. -k1,1n -k2,2n | tail -n 1)
+          xcode="/Applications/Xcode_$sdk.app"
+          if [ -z "$sdk" ] || [ ! -d "$xcode" ]; then
+            echo "::error::The iOS workload binds the iOS SDK '$sdk', and the image has no $xcode."
+            ls -d /Applications/Xcode_*.app
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
       - name: Build the mobile native libraries
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
