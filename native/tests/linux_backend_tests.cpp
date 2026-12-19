@@ -1408,8 +1408,7 @@ void test_view_moves_to_the_window_of_its_anchor(neoastra_app_t* app) {
     const std::string base = "http://localhost/";
     assert(neoastra_view_load_html(view, string_view(page), string_view(base), nullptr) == NEOASTRA_OK);
     wait_until([&] { return !webkit_web_view_is_loading(WEBKIT_WEB_VIEW(widget)) && evaluate(view, "document.readyState") == "\"complete\""; });
-    assert(evaluate(view, "window.kept='state';document.getElementById('typed').value='typed';performance.timeOrigin") != "");
-    const auto origin = evaluate(view, "performance.timeOrigin");
+    assert(evaluate(view, "window.kept='state';document.getElementById('typed').value='typed';1") == "1");
     wait_until([&] { return widget_draws_green(widget); });
     assert(neoastra_view_set_zoom_factor(anchor, 1.5) == NEOASTRA_OK);
     neoastra_rect_t placed{};
@@ -1421,8 +1420,9 @@ void test_view_moves_to_the_window_of_its_anchor(neoastra_app_t* app) {
         return gtk_widget_compute_bounds(widget, gtk_widget_get_parent(widget), &rect) && rect.origin.x == 30 && rect.origin.y == 15 &&
             gtk_widget_get_width(widget) == 150 && gtk_widget_get_height(widget) == 60;
     });
+    // The document is the one that was loaded: a reload would have lost the state of its script and the value of its input.
+    // performance.timeOrigin does not tell it: WebKit computes it from the clocks at each read, and it changes with them.
     assert(evaluate(view, "window.kept+'/'+document.getElementById('typed').value") == "\"state/typed\"");
-    assert(evaluate(view, "performance.timeOrigin") == origin);
     // Both windows are on the screen: the page is drawn again after each move, there and back. At the same size WebKit has
     // no reason of its own to present to the new surface, which only a compositor shows: the page must see a resize.
     wait_until([&] { return widget_draws_green(widget); });
