@@ -263,6 +263,19 @@ public sealed class ToolingTests
     }
 
     [TestMethod]
+    public void Package_ShipsTheToolWithEveryAssemblyOfItsOutput()
+    {
+        // The package listed the assemblies of the tool by name and missed System.Diagnostics.DiagnosticSource, which a
+        // dependency brought in a newer version than the framework. The host then gives the tool no copy of it at all, and
+        // the tool failed on Linux and macOS when it started the package manager.
+        var project = System.Xml.Linq.XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "NeoAstra", "NeoAstra.csproj"));
+        var collect = project.Descendants("Target").Single(static target => (string?)target.Attribute("Name") == "NeoAstraCollectPackagedTool");
+        var files = ((string)collect.Descendants("TfmSpecificPackageFile").Single().Attribute("Include")!)
+            .Split(';').Select(static file => file.Trim().Split('\\')[^1]).ToArray();
+        CollectionAssert.AreEquivalent(new[] { "*.dll", "NeoAstra.Tool.deps.json", "NeoAstra.Tool.runtimeconfig.json" }, files);
+    }
+
+    [TestMethod]
     public void CorePackage_DeclaresEveryImportedExportForIOSAndShipsItsMobileTargets()
     {
         var root = FindRepositoryRoot();

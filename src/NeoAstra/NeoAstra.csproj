@@ -62,12 +62,14 @@
     <None Include="$(MSBuildThisFileDirectory)../../doc/delivery-and-updates.md" Pack="true" PackagePath="docs/" />
   </ItemGroup>
 
+  <!-- The tool goes with every assembly that its NeoAstra.Tool.deps.json names. The host leaves the copy of the framework out
+       for an assembly that a dependency brings in a newer version, such as System.Diagnostics.DiagnosticSource, so a tool
+       without that file fails where it needs the assembly: on Linux and macOS, when it starts the package manager. -->
   <Target Name="NeoAstraCollectPackagedTool">
     <ItemGroup>
-      <TfmSpecificPackageFile Include="$(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\NeoAstra.Tool.dll;
+      <TfmSpecificPackageFile Include="$(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\*.dll;
                                        $(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\NeoAstra.Tool.deps.json;
-                                       $(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\NeoAstra.Tool.runtimeconfig.json;
-                                       $(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\XenoAtom.CommandLine.dll">
+                                       $(MSBuildThisFileDirectory)..\NeoAstra.Tool\bin\$(Configuration)\net10.0\NeoAstra.Tool.runtimeconfig.json">
         <PackagePath>tools/net10.0/any/%(Filename)%(Extension)</PackagePath>
       </TfmSpecificPackageFile>
     </ItemGroup>
