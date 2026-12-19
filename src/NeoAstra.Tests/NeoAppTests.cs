@@ -165,6 +165,31 @@ public sealed class NeoAppTests
     }
 
     [TestMethod]
+    public void ConventionalAppLoadsOnlyConfiguredOriginsInSubframes()
+    {
+        var origin = new Uri("app://neoastra");
+        var plain = CreateBuilder(ApplicationPermission());
+        Assert.AreEqual(NeoDecisionAction.Cancel, plain.DecideNavigation(new Uri("https://www.youtube-nocookie.com/embed/abc"), false, false, origin));
+
+        var builder = CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://www.youtube-nocookie.com");
+        Assert.AreEqual(NeoDecisionAction.Allow, builder.DecideNavigation(new Uri("https://www.youtube-nocookie.com/embed/abc?start=5"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://www.youtube-nocookie.com/embed/abc"), true, true, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("http://www.youtube-nocookie.com/embed/abc"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://www.youtube-nocookie.com:8443/embed/abc"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://www.youtube-nocookie.com.evil.test/embed"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://user@www.youtube-nocookie.com/embed"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://example.com/"), false, false, origin));
+        Assert.AreEqual(NeoDecisionAction.Allow, builder.DecideNavigation(new Uri("app://neoastra/frame.html"), false, false, origin));
+
+        Assert.Throws<InvalidOperationException>(() => builder.AllowFrameOrigins("https://example.com"));
+        Assert.Throws<ArgumentException>(() => CreateBuilder(ApplicationPermission()).AllowFrameOrigins());
+        Assert.Throws<ArgumentException>(() => CreateBuilder(ApplicationPermission()).AllowFrameOrigins("http://example.com"));
+        Assert.Throws<ArgumentException>(() => CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://example.com/embed"));
+        Assert.Throws<ArgumentException>(() => CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://user@example.com"));
+        Assert.Throws<ArgumentException>(() => CreateBuilder(ApplicationPermission()).AllowFrameOrigins("example.com"));
+    }
+
+    [TestMethod]
     public void ConventionalAppOpensOnlyConfiguredUserInitiatedExternalOrigins()
     {
         var builder = CreateBuilder(ApplicationPermission())

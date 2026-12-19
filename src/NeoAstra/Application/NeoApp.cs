@@ -106,6 +106,7 @@ public sealed class NeoAppBuilder
     private Action<NeoApplication, NeoWindow>? _configureMainWindow;
     private string? _contractHash;
     private NeoExternalUrlScope? _externalLinkScope;
+    private Uri[]? _frameOrigins;
     private Action<NeoExternalOpenCompletedEventArgs>? _externalLinkCompleted;
     private Func<NeoFileChooserRequest, ValueTask<NeoFileChooserDecision>>? _fileChooser;
     private Func<NeoPermissionRequest, ValueTask<NeoPermissionDecision>>? _permissionRequest;
@@ -228,6 +229,37 @@ public sealed class NeoAppBuilder
                 throw new ArgumentException("External-link origins must use HTTP or HTTPS.", nameof(allowedOrigins));
         }
         _externalLinkScope = new NeoExternalUrlScope(allowedOrigins);
+        return this;
+    }
+
+    /// <summary>Allows subframes of the main view to load documents from exact HTTPS origins.</summary>
+    /// <param name="allowedOrigins">Exact HTTPS origins, such as <c>https://www.youtube-nocookie.com</c>.</param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// Without this call the main view cancels every subframe navigation that leaves the origin of the application, so an
+    /// <c>&lt;iframe&gt;</c> of a web page stays empty. A listed origin is allowed only for subframes, never for the main
+    /// frame, and only when its scheme, host and port match exactly. The page still needs a matching <c>frame-src</c>
+    /// directive in its content security policy. Frames of these origins get no bridge: the bridge answers only the
+    /// trusted origin of the application.
+    /// </remarks>
+    /// <exception cref="ArgumentException">The collection is empty, or holds an origin that is not an exact HTTPS origin.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="allowedOrigins"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Frame origins were already configured.</exception>
+    public NeoAppBuilder AllowFrameOrigins(params string[] allowedOrigins)
+    {
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        if (_frameOrigins is not null) throw new InvalidOperationException("Frame origins can be configured only once.");
+        if (allowedOrigins.Length == 0) throw new ArgumentException("At least one frame origin is required.", nameof(allowedOrigins));
+        var origins = new Uri[allowedOrigins.Length];
+        for (var i = 0; i < allowedOrigins.Length; i++)
+        {
+            if (!Uri.TryCreate(allowedOrigins[i], UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
+                !string.IsNullOrEmpty(uri.UserInfo) || uri.AbsolutePath != "/" || !string.IsNullOrEmpty(uri.Query) ||
+                !string.IsNullOrEmpty(uri.Fragment) || allowedOrigins[i].TrimEnd('/') != uri.GetLeftPart(UriPartial.Authority))
+                throw new ArgumentException("Frame origins must be exact HTTPS origins.", nameof(allowedOrigins));
+            origins[i] = uri;
+        }
+        _frameOrigins = origins;
         return this;
     }
 
@@ -663,6 +695,8 @@ public sealed class NeoAppBuilder
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(trustedOrigin);
         if (HasSameOrigin(target, trustedOrigin)) return NeoDecisionAction.Allow;
+        if (!isMainFrame && _frameOrigins is { } frameOrigins && Array.Exists(frameOrigins, origin => HasSameOrigin(target, origin)))
+            return NeoDecisionAction.Allow;
         return isMainFrame && IsAllowedExternalLink(target, isUserInitiated) ? NeoDecisionAction.OpenExternal : NeoDecisionAction.Cancel;
     }
 
