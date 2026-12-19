@@ -11,7 +11,8 @@ Protected assets include native filesystem/process/network/clipboard/dialog/noti
 | XSS or compromised dependency invokes application RPC | immutable local assets, restrictive CSP, dependency review, navigation/subframe denial, narrow registered application APIs; use explicit capabilities or separate views for stronger boundaries |
 | Restricted view invokes plugin/native functionality | explicit versioned permission, validated scope where applicable, and default-deny authorization before dispatch |
 | Renderer spoofs view, session, origin, platform, or plugin | immutable backend-created session identity; never derive identity from payload/current URL; plugin registration grants nothing |
-| Navigation or iframe retains privilege | authenticate top-level source per message where supported; reject subframes/unknown origin; Linux uses explicit whole-view trust only |
+| Navigation or iframe retains privilege | authenticate top-level source per message where supported; reject subframe messages; Linux uses explicit whole-view trust only |
+| Third-party iframe invokes view-wide behavior | restrict `frame-src`, sandbox frames, validate message origin and source, never return files automatically; [frame navigation callbacks alone are not a security boundary](capabilities-and-security.md#embedding-https-pages) |
 | Selector confusion / manifest broadening | exact canonical selectors, no release wildcards, overlap detection, strict unknown-field/version rejection, deterministic reviewed manifest/hash |
 | Path traversal, symlink, reparse, or TOCTOU | absolute canonical root containment plus secure no-follow OS handle opening and final-handle verification by the resource implementation |
 | URL parser confusion / redirect escape | hierarchical HTTP(S), canonical host/port/path matching, no user-info/fragment; reauthorize each redirect in the native network implementation |

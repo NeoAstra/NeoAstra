@@ -23,6 +23,10 @@ Simulator on an Intel Mac, and other RIDs are not supported.
 iOS and Android are a preview: they do not have every browser feature of the desktop yet, and their
 APIs may still change.
 
+[Embedding HTTPS pages](capabilities-and-security.md#embedding-https-pages) depends on the engine:
+Windows, macOS and iOS identify subframe navigation targets, Linux treats them as top-level, and
+Android can load web frames without consulting the host.
+
 The engines do not offer the same features. [Known limitations](known-limitations.md) lists what
 differs, and `NeoEnvironment.GetCapability` tells an application what the engine it runs on supports.
 

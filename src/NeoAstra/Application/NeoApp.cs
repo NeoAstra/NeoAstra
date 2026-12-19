@@ -106,6 +106,7 @@ public sealed class NeoAppBuilder
     private Action<NeoApplication, NeoWindow>? _configureMainWindow;
     private string? _contractHash;
     private NeoExternalUrlScope? _externalLinkScope;
+    private NeoExternalUrlScope? _frameOrigins;
     private Action<NeoExternalOpenCompletedEventArgs>? _externalLinkCompleted;
     private Func<NeoFileChooserRequest, ValueTask<NeoFileChooserDecision>>? _fileChooser;
     private Func<NeoPermissionRequest, ValueTask<NeoPermissionDecision>>? _permissionRequest;
@@ -231,6 +232,53 @@ public sealed class NeoAppBuilder
         return this;
     }
 
+    /// <summary>Allows subframes of the main view to load documents from exact HTTPS origins.</summary>
+    /// <param name="allowedOrigins">
+    /// One to 128 distinct HTTPS origins, such as <c>https://www.youtube-nocookie.com</c>, without credentials, path, query,
+    /// fragment, or wildcard.
+    /// </param>
+    /// <returns>This builder.</returns>
+    /// <remarks>
+    /// <para>
+    /// Without this call the main view cancels every subframe navigation that it is asked about and that leaves the origin
+    /// of the application, so an <c>&lt;iframe&gt;</c> of a web page stays empty. A listed origin is allowed for subframes
+    /// only, never for the main frame, when its scheme, IDN host, and effective port match. The page still needs a matching
+    /// <c>frame-src</c> directive in its content security policy.
+    /// </para>
+    /// <para>
+    /// The list takes effect on Windows, macOS, and iOS. WebKitGTK reports every navigation as one of the main frame, so a
+    /// frame of another origin stays canceled on Linux. Android does not ask the host about the HTTP(S) navigations of a
+    /// subframe, so only the <c>frame-src</c> directive limits the frames there, with or without this call.
+    /// </para>
+    /// <para>
+    /// Frames of these origins get no bridge and none of the browser permissions of the application. The file-chooser
+    /// answer and the external-link policy are those of the whole view, whichever frame asks: give a third-party frame a
+    /// <c>sandbox</c> attribute.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">The list is empty, exceeds 128 origins, contains duplicates or includes an invalid HTTPS origin.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="allowedOrigins"/> is <see langword="null"/>.</exception>
+    /// <exception cref="InvalidOperationException">Frame origins were already configured.</exception>
+    public NeoAppBuilder AllowFrameOrigins(params string[] allowedOrigins)
+    {
+        ArgumentNullException.ThrowIfNull(allowedOrigins);
+        if (_frameOrigins is not null) throw new InvalidOperationException("Frame origins can be configured only once.");
+        foreach (var origin in allowedOrigins)
+        {
+            // Check the original authority before Uri normalizes away dot segments or empty user information.
+            const string prefix = "https://";
+            if (string.IsNullOrEmpty(origin) || !origin.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                origin.Any(char.IsWhiteSpace) || !Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Port == 0)
+                throw new ArgumentException("Frame origins must be exact HTTPS origins.", nameof(allowedOrigins));
+            var authority = origin.AsSpan(prefix.Length);
+            if (authority.EndsWith('/')) authority = authority[..^1];
+            if (authority.EndsWith(':') || authority.ContainsAny("/\\@?#%*"))
+                throw new ArgumentException("Frame origins must be exact HTTPS origins.", nameof(allowedOrigins));
+        }
+        _frameOrigins = new NeoExternalUrlScope(allowedOrigins);
+        return this;
+    }
+
     /// <summary>Allows user-initiated links to any web address to open in the system browser.</summary>
     /// <returns>This builder.</returns>
     /// <remarks>
@@ -284,9 +332,9 @@ public sealed class NeoAppBuilder
     /// <summary>Answers the file inputs of the main view with the picker of the system.</summary>
     /// <returns>This builder.</returns>
     /// <remarks>
-    /// Without a file-chooser answer the view cancels every file input. On Android the default answer shows the picker of the
-    /// system, and the camera for an image input with the <c>capture</c> attribute; WKWebView on iOS shows its own menu in any
-    /// case. This is <see cref="OnFileChooser"/> with a handler that answers <see cref="NeoFileChooserDecision.Default"/>.
+    /// On Android this permits the system picker, or the camera for an image input with <c>capture</c>, including in
+    /// subframes. Windows and iOS show their own pickers regardless of this setting. On macOS and Linux the default
+    /// answer cancels. This is <see cref="OnFileChooser"/> with a handler that answers <see cref="NeoFileChooserDecision.Default"/>.
     /// </remarks>
     /// <exception cref="InvalidOperationException">A file-chooser answer was already registered.</exception>
     public NeoAppBuilder UseSystemFileChooser() => OnFileChooser(static _ => ValueTask.FromResult(NeoFileChooserDecision.Default));
@@ -295,8 +343,9 @@ public sealed class NeoAppBuilder
     /// <param name="handler">The callback, which runs on the native UI thread and decides each request.</param>
     /// <returns>This builder.</returns>
     /// <remarks>
-    /// The handler can cancel, select local paths, or answer <see cref="NeoFileChooserDecision.Default"/> to let the system
-    /// show its picker. Without a handler the view cancels every file input.
+    /// On platforms that ask the host, the handler can cancel, select local paths or answer <see cref="NeoFileChooserDecision.Default"/>.
+    /// Requests include subframes and have no source origin. Do not select files automatically for a view that embeds
+    /// third-party content. Without a handler the host cancels requests.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="handler"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">A file-chooser answer was already registered.</exception>
@@ -353,8 +402,8 @@ public sealed class NeoAppBuilder
     /// <c>NotAllowedError</c>. The handler receives the requests of the documents of the application only: the origin of
     /// <c>app://neoastra</c>, or that of the development server of <c>dotnet neoastra dev</c>. A request of a frame of another
     /// origin, or one whose origin the backend does not tell (WebKitGTK tells it only for a camera, a microphone, or the
-    /// screen), is denied without asking the handler. WKWebView and WebKitGTK report the origin of the top document for a
-    /// capture; there, the navigation policy of the main view keeps frames of other origins from loading.
+    /// screen), is denied without asking the handler. WebKitGTK reports the top document for capture, so do not
+    /// delegate capture to embedded content there.
     /// </para>
     /// <para>
     /// No answer is kept in the profile of the view: one that asks to persist, such as
@@ -663,6 +712,7 @@ public sealed class NeoAppBuilder
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(trustedOrigin);
         if (HasSameOrigin(target, trustedOrigin)) return NeoDecisionAction.Allow;
+        if (!isMainFrame && _frameOrigins?.ContainsOriginOf(target) == true) return NeoDecisionAction.Allow;
         return isMainFrame && IsAllowedExternalLink(target, isUserInitiated) ? NeoDecisionAction.OpenExternal : NeoDecisionAction.Cancel;
     }
 
@@ -685,11 +735,14 @@ public sealed class NeoAppBuilder
     private bool IsAllowedExternalLink(Uri target, bool isUserInitiated) =>
         isUserInitiated && target.IsAbsoluteUri && target.Scheme is ("http" or "https") && _externalLinkScope?.TryAuthorize(target, out _) == true;
 
-    private static bool HasSameOrigin(Uri target, Uri trustedOrigin) =>
-        target.IsAbsoluteUri && string.IsNullOrEmpty(target.UserInfo) &&
-        string.Equals(target.Scheme, trustedOrigin.Scheme, StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(target.IdnHost, trustedOrigin.IdnHost, StringComparison.OrdinalIgnoreCase) &&
-        target.Port == trustedOrigin.Port;
+    private static bool HasSameOrigin(Uri target, Uri trustedOrigin)
+    {
+        if (!target.IsAbsoluteUri || target.UserInfo.Length != 0 || target.Scheme != trustedOrigin.Scheme || target.Port != trustedOrigin.Port)
+            return false;
+        // Uri can accept a host that fails IDN conversion only when its IdnHost is first read.
+        try { return string.Equals(target.IdnHost, trustedOrigin.IdnHost, StringComparison.OrdinalIgnoreCase); }
+        catch (UriFormatException) { return false; }
+    }
 
     internal static Uri ValidateDevelopmentUrl(string value)
     {

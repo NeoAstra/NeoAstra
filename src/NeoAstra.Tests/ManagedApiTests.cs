@@ -286,6 +286,19 @@ public sealed class ManagedApiTests
     }
 
     [TestMethod]
+    public void WebKitMediaRequestsUseTheInitiatingFramesSecurityOrigin()
+    {
+        // The delegate's origin argument describes the top document even for a request from an embedded page.
+        foreach (var (platform, file) in new[] { ("macos", "cocoa_backend.mm"), ("ios", "uikit_backend.mm") })
+        {
+            var source = File.ReadAllText(FindRepositoryFile("native", "src", platform, file));
+            var capture = source.IndexOf("requestMediaCapturePermissionForOrigin:", StringComparison.Ordinal);
+            var dispatch = source.IndexOf("NEOASTRA_EVENT_PERMISSION_REQUESTED", capture, StringComparison.Ordinal);
+            StringAssert.Contains(source[capture..dispatch], "frame.securityOrigin");
+        }
+    }
+
+    [TestMethod]
     public void PlatformBackends_SourcePairSchemeHandlingAndBridgeLimitations()
     {
         var cocoa = File.ReadAllText(FindRepositoryFile("native", "src", "macos", "cocoa_backend.mm"));

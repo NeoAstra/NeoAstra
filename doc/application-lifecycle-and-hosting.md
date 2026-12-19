@@ -49,9 +49,10 @@ app.OnPermissionRequest(request => ValueTask.FromResult(
         : NeoPermissionDecision.DenyOnce));
 ```
 
-Either way, only a request of a document of the application reaches the answer: the origin of `app://neoastra`, or the one of
-the development server of `dotnet neoastra dev`, so the same code works in both. A request of a frame of another origin, or one
-whose origin the backend does not tell, is denied. No answer is kept in the profile of the view, not even one that asks to
+Either way, only a request whose reported origin matches `app://neoastra` or the development server of `dotnet neoastra dev`
+reaches the handler. A missing or different origin is denied. WebKitGTK reports the top document's origin for capture;
+do not delegate capture to [embedded pages](capabilities-and-security.md#embedding-https-pages).
+No answer is kept in the profile of the view, not even one that asks to
 persist: a later version of the application that answers otherwise is asked, and an application that remembers a choice of
 its user keeps it in its own settings. The answer decides the requests that the engine makes, and WKWebView and WebKitGTK may
 let a document use a device again without asking: a setting turned off stops the capture of the next documents, not that of

@@ -39,7 +39,7 @@ assuming that every browser engine supports every portable event.
 | Redirect told apart from a user-initiated navigation | Available | Not exposed | Available |
 | Navigation request for a link in a subframe | Available | Available | Raised as one of the main frame |
 | Microphone or camera of a page (`getUserMedia`) | Available | Available from macOS 12, in an application whose bundle says why it wants the device | Available |
-| Origin of a permission request (`NeoPermissionRequest.Origin`) | The document that asks | The top document of the view | The page of the view for a microphone or a camera; none for the other kinds |
+| Origin of a permission request (`NeoPermissionRequest.Origin`) | The document that asks | The document that asks | The page of the view for a microphone or a camera; none for the other kinds |
 | User action of a permission request (`NeoPermissionRequest.IsUserInitiated`) | Reported by the engine | Not exposed; always `false` | Not exposed; always `false` |
 | Permission answer kept for the origin (`NeoPermissionRequest.CanPersist`) | Available | Not exposed; every document is asked | Not exposed; every document is asked |
 | DevTools from a keyboard shortcut or `OpenDevTools()` | Available | No public launch API; [opt in to the context menu or Safari Develop](chromeless-windows.md#macos-web-inspector) | Available |
@@ -94,11 +94,11 @@ seconds after `EvaluateScriptAsync("1 + 1")` was user-initiated, and seven secon
 user-initiated. A view that the host scripts therefore reports the navigations of its page as
 user-initiated most of the time; `NeoAutomation` evaluates scripts as well.
 
-WebView2 raises `NavigationStarting` for the top-level document, and NeoAstra does not listen to its
-event for frames: a link in an `<iframe>` that replaces the document of the frame raises no
-`NavigationRequested` on Windows, and the frame loads the address. The one thing NeoAstra reads from
-the event of frames is a history navigation, which it refuses for a view whose history navigation is
-off.
+WebView2 raises `NavigationStarting` for the top-level document and `FrameNavigationStarting` for
+subframes. Both reach `NavigationRequested`, including redirects, with `IsMainFrame` describing the
+target, not the initiator. Do not infer this flag from a resource request: see
+[custom schemes and the managed bridge](#custom-schemes-and-the-managed-bridge). For the limits of
+`AllowFrameOrigins` on other platforms see [embedding HTTPS pages](capabilities-and-security.md#embedding-https-pages).
 
 History navigation was observed on Windows 11 with the WebView2 Runtime 154, with the buttons of a
 mouse and the browser commands of a keyboard sent to the view as input. The back and forward buttons
@@ -326,8 +326,8 @@ What a request tells differs:
   microphone that needs no hardware (`--use-fake-device-for-media-stream`) and connected it to an
   `AudioWorklet` was run on Windows 11 with the WebView2 Runtime 154 by the unit tests, and the capture
   of a real microphone by the conformance harness.
-- **macOS.** WKWebView asks from macOS 12 on, and gives the origin of the top document of the view,
-  also when a frame of another origin asks. It does not tell whether the user acted and keeps no
+- **macOS.** WKWebView asks from macOS 12 on. As on iOS, NeoAstra uses the security origin of the
+  initiating frame, not the top document. WebKit does not tell whether the user acted and keeps no
   answer: `IsUserInitiated` and `CanPersist` are `false`, and `AllowAndPersist` allows once. WebKit gives a
   page its `navigator.mediaDevices` only in an application that could capture: one whose bundle has
   `NSMicrophoneUsageDescription` or `NSCameraUsageDescription` in its `Info.plist`, or that has the
@@ -339,9 +339,9 @@ What a request tells differs:
   and were not observed. The capture of a microphone into an `AudioWorklet`, with a request that
   carries the origin of the page, was run by the conformance harness on macOS 15, on a runner of
   GitHub Actions whose processes have the access of the system without a bundle.
-- **Linux.** WebKitGTK does not tell which origin asks. For a microphone or a camera NeoAstra gives the
-  origin of the page of the view, which is the top document that asks: WebKit drops the request of a
-  page that the view has left. The other kinds of request have no origin. A page that reads what
+- **Linux.** WebKitGTK does not tell which origin asks. For microphone, camera and screen capture,
+  NeoAstra reports the top document's origin, which cannot identify a requesting subframe. The other
+  kinds of request have no origin. A page that reads what
   another application copied (`navigator.clipboard.readText` or `read`) asks with the kind
   `ClipboardRead` from WebKitGTK 2.42 on, without an origin: any frame of the page with a user gesture
   can make that request, so a host that allows it allows every frame of the page. A page reads what it

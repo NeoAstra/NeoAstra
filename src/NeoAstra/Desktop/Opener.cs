@@ -106,10 +106,19 @@ public sealed class NeoUrlScope
             {
                 if (url.Scheme == "mailto" || url.OriginalString.Any(char.IsWhiteSpace) || string.IsNullOrEmpty(url.IdnHost)) return false;
             }
-            else if (!_origins.Contains(CanonicalOrigin(url.GetLeftPart(UriPartial.Authority)))) return false;
+            else if (!ContainsOriginOf(url)) return false;
             authorized = new Uri(url.GetComponents(UriComponents.AbsoluteUri, UriFormat.UriEscaped), UriKind.Absolute);
             return true;
         }
+        catch (Exception exception) when (exception is ArgumentException or UriFormatException) { return false; }
+    }
+
+    // Whether the list has the origin of a URL, whatever its path and its length: what the navigation policy of NeoApp asks
+    // about the document of a frame, which goes nowhere outside the view.
+    internal bool ContainsOriginOf(Uri url)
+    {
+        if (_origins is null || !url.IsAbsoluteUri || url.UserInfo.Length != 0) return false;
+        try { return _origins.Contains(CanonicalOrigin(url.GetLeftPart(UriPartial.Authority))); }
         catch (Exception exception) when (exception is ArgumentException or UriFormatException) { return false; }
     }
 
@@ -123,7 +132,9 @@ public sealed class NeoUrlScope
             return value;
         }
         if (uri.AbsolutePath != "/") throw new ArgumentException("A URL origin cannot contain a path.", nameof(value));
-        var host = uri.IdnHost.ToLowerInvariant();
+        string host;
+        try { host = uri.IdnHost.ToLowerInvariant(); }
+        catch (UriFormatException exception) { throw new ArgumentException("A URL origin requires a valid IDN host.", nameof(value), exception); }
         if (string.IsNullOrEmpty(host)) throw new ArgumentException("A URL origin requires a host.", nameof(value));
         if (host.Contains(':', StringComparison.Ordinal) && host[0] != '[') host = $"[{host}]";
         var port = uri.IsDefaultPort ? (uri.Scheme == "https" ? 443 : 80) : uri.Port;
