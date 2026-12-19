@@ -113,6 +113,9 @@ public sealed class NeoUrlScope
         catch (Exception exception) when (exception is ArgumentException or UriFormatException) { return false; }
     }
 
+    // The origins of the list as it compares them: scheme, IDN host and port, such as https://example.com:443.
+    internal IReadOnlyCollection<string> Origins => _origins ?? [];
+
     // Whether the list has the origin of a URL, whatever its path and its length: what the navigation policy of NeoApp asks
     // about the document of a frame, which goes nowhere outside the view.
     internal bool ContainsOriginOf(Uri url)

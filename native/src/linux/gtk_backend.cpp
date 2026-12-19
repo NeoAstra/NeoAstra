@@ -33,7 +33,7 @@ struct gtk_profile { WebKitNetworkSession* session{}; gulong download_started{};
 // A binding of an isolated world. WebKitGTK tells a handler neither its world nor its frame, so each binding has a handler name of
 // its own, registered in its world only, and its script runs in the top frame only.
 struct gtk_script_channel { neoastra_view_t* view{}; std::string world; std::string binding; std::string handler; gulong signal{}; };
-struct gtk_view { guint redraw_tick{}; bool redraw_resized{}; std::map<std::string,std::unique_ptr<gtk_script_channel>> channels; uint64_t next_channel{}; std::map<std::string,std::string> all_frame_worlds; GtkEventController* key_releases{}; std::vector<guint> claimed_keys; guint32 offered_key_time{}; guint offered_keycode{}; GtkWidget* widget{}; WebKitUserContentManager* content{}; WebKitBackForwardList* history_list{}; GtkDropTarget* drop_target{}; GtkEventController* keys{}; gulong load_changed{}; gulong load_failed{}; gulong title_changed{}; gulong uri_changed{}; gulong message_received{}; gulong process_terminated{}; gulong drop_received{}; gulong history_changed{}; uint64_t history{}; bool context_menus_disabled{}; bool default_script_dialogs{}; uint64_t next_script{1}; std::unordered_map<std::string,WebKitUserScript*> scripts; WebKitUserScript* bridge_relay{}; };
+struct gtk_view { guint redraw_tick{}; bool redraw_resized{}; std::map<std::string,std::unique_ptr<gtk_script_channel>> channels; uint64_t next_channel{}; std::map<std::string,std::string> all_frame_worlds; GtkEventController* key_releases{}; std::vector<guint> claimed_keys; guint32 offered_key_time{}; guint offered_keycode{}; GtkWidget* widget{}; WebKitUserContentManager* content{}; WebKitBackForwardList* history_list{}; GtkDropTarget* drop_target{}; GtkEventController* keys{}; gulong load_changed{}; gulong load_failed{}; gulong title_changed{}; gulong uri_changed{}; gulong message_received{}; gulong process_terminated{}; gulong drop_received{}; gulong history_changed{}; uint64_t history{}; bool context_menus_disabled{}; bool default_script_dialogs{}; uint64_t next_script{1}; std::unordered_map<std::string,WebKitUserScript*> scripts; WebKitUserScript* bridge_relay{}; std::unordered_set<std::string> subframe_origins; };
 
 neoastra_error_t* make_error(neoastra_result_t code, const char* message, int64_t native_code = 0, const char* domain = "webkitgtk") noexcept { neoastra_error_t* error{}; neo_fail(&error, code, message, native_code, domain); return error; }
 
@@ -407,8 +407,38 @@ uint64_t navigation_kind(WebKitNavigationAction* action) {
         default:return NEOASTRA_NAVIGATION_REQUEST_KIND_NEW_DOCUMENT;
     }
 }
-struct navigation_context { WebKitPolicyDecision* policy{}; std::string uri; };
-void navigation_decided(void* pointer, const neoastra_decision_response_t* response) noexcept { std::unique_ptr<navigation_context> context(static_cast<navigation_context*>(pointer)); if(response->action==NEOASTRA_DECISION_ALLOW||response->action==NEOASTRA_DECISION_DEFAULT)webkit_policy_decision_use(context->policy);else webkit_policy_decision_ignore(context->policy);g_object_unref(context->policy); }
+// The origin of an address, or nothing for an address without one.
+std::string uri_origin(const char* raw){
+    GUri* uri=raw?g_uri_parse(raw,G_URI_FLAGS_NONE,nullptr):nullptr;if(!uri)return {};
+    std::string origin;const char* scheme=g_uri_get_scheme(uri);const char* host=g_uri_get_host(uri);
+    if(scheme&&host&&*host){
+        const std::string name=host;const int port=g_uri_get_port(uri);
+        origin=std::string(scheme)+"://"+(name.find(':')!=std::string::npos?"["+name+"]":name);
+        if(port>0&&!((origin.rfind("http://",0)==0&&port==80)||(origin.rfind("https://",0)==0&&port==443)))origin+=":"+std::to_string(port);
+    }
+    g_uri_unref(uri);return origin;
+}
+// WebKitGTK tells the frame of a navigation with its response, not with the navigation action that the host decides. An
+// address that the host allows in a subframe only is therefore requested, and its origin is kept in the view: decide_policy
+// refuses a response from a kept origin as the document of the main frame. An origin stays kept as long as the view lives, so
+// that a response that comes late, or after other navigations, is still refused, and so that no later answer, such as the
+// default of a decision that timed out, lets it into the main frame. The answer cancels where the response could not be
+// checked: an address without an origin, or more origins than the view keeps.
+constexpr std::size_t max_subframe_origins=256;
+struct navigation_context { WebKitPolicyDecision* policy{}; std::string uri; neoastra_view_t* view{}; };
+void navigation_decided(void* pointer, const neoastra_decision_response_t* response) noexcept {
+    std::unique_ptr<navigation_context> context(static_cast<navigation_context*>(pointer));
+    bool use=response->action==NEOASTRA_DECISION_ALLOW||response->action==NEOASTRA_DECISION_DEFAULT;
+    if(response->action==NEOASTRA_DECISION_ALLOW_SUBFRAME){
+        try{
+            auto* state=static_cast<gtk_view*>(context->view->platform);
+            const std::string origin=uri_origin(context->uri.c_str());
+            use=state&&!origin.empty()&&(state->subframe_origins.count(origin)!=0||state->subframe_origins.size()<max_subframe_origins);
+            if(use)state->subframe_origins.insert(origin);
+        }catch(...){use=false;}
+    }
+    if(use)webkit_policy_decision_use(context->policy);else webkit_policy_decision_ignore(context->policy);g_object_unref(context->policy);
+}
 // A page that asks for a microphone and a camera together makes one request, which WebKitGTK answers once. The host is asked
 // about each device, as WebView2 asks, and the page gets both when the host allows both.
 struct permission_context { WebKitPermissionRequest* request{}; int pending{1}; bool allowed{true}; };
@@ -423,16 +453,7 @@ struct new_window_context { neoastra_view_t* view{}; std::string uri; };
 void new_window_decided(void* pointer,const neoastra_decision_response_t* response) noexcept {std::unique_ptr<new_window_context> context(static_cast<new_window_context*>(pointer));auto* state=static_cast<gtk_view*>(context->view->platform);if(response->action==NEOASTRA_DECISION_ALLOW&&!response->target_view&&state&&state->widget)webkit_web_view_load_uri(WEBKIT_WEB_VIEW(state->widget),context->uri.c_str());}
 void finish_synchronous_decision(neoastra_decision_t* decision);
 // The origin of the page that a view shows, or nothing for a page without one.
-std::string page_origin(WebKitWebView* web_view){
-    const char* raw=webkit_web_view_get_uri(web_view);GUri* uri=raw?g_uri_parse(raw,G_URI_FLAGS_NONE,nullptr):nullptr;if(!uri)return {};
-    std::string origin;const char* scheme=g_uri_get_scheme(uri);const char* host=g_uri_get_host(uri);
-    if(scheme&&host&&*host){
-        const std::string name=host;const int port=g_uri_get_port(uri);
-        origin=std::string(scheme)+"://"+(name.find(':')!=std::string::npos?"["+name+"]":name);
-        if(port>0&&!((origin.rfind("http://",0)==0&&port==80)||(origin.rfind("https://",0)==0&&port==443)))origin+=":"+std::to_string(port);
-    }
-    g_uri_unref(uri);return origin;
-}
+std::string page_origin(WebKitWebView* web_view){return uri_origin(webkit_web_view_get_uri(web_view));}
 // WebKitGTK does not tell which origin asks for a capture. It asks only while the view still shows the page of the top document
 // that wants it, so that the origin of that page is given, as WKWebView gives the origin of the top document. The other kinds of
 // request come without that guarantee, and without an origin. A request for the screen is told apart from one for a microphone.
@@ -466,10 +487,24 @@ gboolean permission_requested(WebKitWebView* web_view,WebKitPermissionRequest* r
 }
 // WebKit keeps the returned view as a plain pointer and never unreferences it: return the target that its host owns.
 WebKitWebView* create_web_view(WebKitWebView*,WebKitNavigationAction* action,void* data){auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return nullptr;auto* request=webkit_navigation_action_get_request(action);std::string uri=request&&webkit_uri_request_get_uri(request)?webkit_uri_request_get_uri(request):"";const char* raw_name=webkit_navigation_action_get_frame_name(action);std::string name=raw_name?raw_name:"";auto* decision=new(std::nothrow) neoastra_decision;auto* context=new(std::nothrow) new_window_context{view,uri};if(!decision||!context){delete decision;delete context;return nullptr;}neo_configure_decision(decision,view,NEOASTRA_DECISION_NEW_WINDOW,NEOASTRA_DECISION_CANCEL);decision->completion=new_window_decided;decision->completion_context=context;decision->external_uri=uri;neo_emit_view(view,NEOASTRA_EVENT_NEW_WINDOW_REQUESTED,0,&name,&uri,link_activation(action,NEOASTRA_NEW_WINDOW_REQUEST_USER_INITIATED),0,decision);finish_synchronous_decision(decision);WebKitWebView* target{};if(decision->resolved_target){auto* target_state=static_cast<gtk_view*>(decision->resolved_target->platform);if(target_state&&target_state->widget)target=WEBKIT_WEB_VIEW(target_state->widget);}decision->release();return target;}
+// The address of a response is that of its request after the redirects, which the host decided one by one.
+bool response_is_main_document_of_subframe_origin(gtk_view* state,WebKitResponsePolicyDecision* decision) noexcept {
+    if(!state||state->subframe_origins.empty()||!webkit_response_policy_decision_is_main_frame_main_resource(decision))return false;
+    try{
+        auto* request=webkit_response_policy_decision_get_request(decision);auto* response=webkit_response_policy_decision_get_response(decision);
+        const std::string requested=uri_origin(request?webkit_uri_request_get_uri(request):nullptr),answered=uri_origin(response?webkit_uri_response_get_uri(response):nullptr);
+        return state->subframe_origins.count(requested)!=0||state->subframe_origins.count(answered)!=0;
+    }catch(...){return true;}
+}
 gboolean decide_policy(WebKitWebView*, WebKitPolicyDecision* policy, WebKitPolicyDecisionType type, void* data) {
-    if(type!=WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION)return FALSE;
+    if(type!=WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION&&type!=WEBKIT_POLICY_DECISION_TYPE_RESPONSE)return FALSE;
     auto* view=static_cast<neoastra_view_t*>(data);
     neo_retain_guard owner(view);if(!owner){webkit_policy_decision_ignore(policy);return TRUE;}
+    // Only what navigation_decided kept is refused here: WebKitGTK decides about every other response as it does without a handler.
+    if(type==WEBKIT_POLICY_DECISION_TYPE_RESPONSE){
+        if(!response_is_main_document_of_subframe_origin(static_cast<gtk_view*>(view->platform),WEBKIT_RESPONSE_POLICY_DECISION(policy)))return FALSE;
+        webkit_policy_decision_ignore(policy);return TRUE;
+    }
     auto* navigation=WEBKIT_NAVIGATION_POLICY_DECISION(policy);
     auto* action=webkit_navigation_policy_decision_get_navigation_action(navigation);
     const uint64_t kind=navigation_kind(action);
@@ -478,8 +513,9 @@ gboolean decide_policy(WebKitWebView*, WebKitPolicyDecision* policy, WebKitPolic
     std::string uri=webkit_uri_request_get_uri(request)?webkit_uri_request_get_uri(request):"";
     auto* decision=new neoastra_decision;
     neo_configure_decision(decision,view,NEOASTRA_DECISION_NAVIGATION,NEOASTRA_DECISION_ALLOW);
-    auto* context=new navigation_context{WEBKIT_POLICY_DECISION(g_object_ref(policy)),uri};decision->completion=navigation_decided;decision->completion_context=context;decision->external_uri=uri;
-    const uint64_t flags=NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME|link_activation(action,NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED)|kind;
+    auto* context=new navigation_context{WEBKIT_POLICY_DECISION(g_object_ref(policy)),uri,view};decision->completion=navigation_decided;decision->completion_context=context;decision->external_uri=uri;
+    // A navigation action of WebKitGTK does not tell its frame: every request is reported as one of the main frame, and says so.
+    const uint64_t flags=NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME|NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN|link_activation(action,NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED)|kind;
     neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_REQUESTED,0,nullptr,&uri,flags,0,decision);
     neo_finish_decision_event(view,decision);
     decision->release();return TRUE;
@@ -666,7 +702,14 @@ void report_history(neoastra_view_t* view) noexcept {neo_retain_guard owner(view
 void history_changed(WebKitBackForwardList*,WebKitBackForwardListItem*,gpointer,void* data) {report_history(static_cast<neoastra_view_t*>(data));}
 // The history is also read as a document commits and before its load is reported as finished, so that a handler of the completed navigation sees the directions it can go in.
 void load_changed(WebKitWebView* webview, WebKitLoadEvent event, void* data) { auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return;const char* raw=webkit_web_view_get_uri(webview);std::string uri=raw?raw:"";if(event==WEBKIT_LOAD_STARTED)neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_STARTED,0,nullptr,&uri,1);else if(event==WEBKIT_LOAD_COMMITTED){report_history(view);neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_COMMITTED,0,nullptr,&uri);}else if(event==WEBKIT_LOAD_FINISHED){report_history(view);neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_COMPLETED,0,nullptr,&uri);} }
-gboolean load_failed(WebKitWebView*, WebKitLoadEvent, const char* uri, GError* error, void* data) { auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return FALSE;std::string value=uri?uri:"";neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_FAILED,0,nullptr,&value,NEOASTRA_ERROR_NATIVE_FAILURE,error?error->code:0);return FALSE; }
+// WebKitGTK shows its error page as a document of the address that failed, and the signal is the one of the main frame: for an
+// origin that only a subframe may load there is no such page, and the view stays on its document.
+gboolean load_failed(WebKitWebView*, WebKitLoadEvent, const char* uri, GError* error, void* data) {
+    auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return FALSE;
+    std::string value=uri?uri:"";neo_emit_view(view,NEOASTRA_EVENT_NAVIGATION_FAILED,0,nullptr,&value,NEOASTRA_ERROR_NATIVE_FAILURE,error?error->code:0);
+    auto* state=static_cast<gtk_view*>(view->platform);if(!state||state->subframe_origins.empty())return FALSE;
+    try{return state->subframe_origins.count(uri_origin(uri))!=0;}catch(...){return TRUE;}
+}
 void title_changed(GObject* object,GParamSpec*,void* data){auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return;const auto* value=webkit_web_view_get_title(WEBKIT_WEB_VIEW(object));view->title=value?value:"";neo_emit_view(view,NEOASTRA_EVENT_TITLE_CHANGED,0,&view->title);}
 void uri_changed(GObject* object,GParamSpec*,void* data){auto* view=static_cast<neoastra_view_t*>(data);neo_retain_guard owner(view);if(!owner)return;const auto* value=webkit_web_view_get_uri(WEBKIT_WEB_VIEW(object));view->source=value?value:"";neo_emit_view(view,NEOASTRA_EVENT_SOURCE_CHANGED,0,nullptr,&view->source);}
 // The transport handler is registered in a script world of its own, whose only script is the relay below, injected into the

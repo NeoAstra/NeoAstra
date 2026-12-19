@@ -190,10 +190,57 @@ public sealed class NeoAppTests
     }
 
     [TestMethod]
+    public void FrameOriginsLoadInSubframesOnlyWhereTheEngineDoesNotTellTheFrame()
+    {
+        // WebKitGTK reports every request as one of the main frame, and says that it does not know the frame.
+        static NeoNavigationRequest Unknown(string url, bool user = false, bool? link = false) =>
+            new(new Uri(url), true, user) { IsMainFrameKnown = false, IsLinkActivation = link };
+        var origin = new Uri("app://neoastra");
+        var builder = CreateBuilder(ApplicationPermission())
+            .AllowFrameOrigins("https://www.youtube-nocookie.com")
+            .OpenExternalLinksInSystemBrowser("https://www.youtube-nocookie.com", "https://example.com");
+
+        // A frame that the page or a script adds, also while it handles a click: the view checks the frame with the response.
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, builder.DecideNavigation(Unknown("https://www.youtube-nocookie.com/embed/abc"), origin));
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, builder.DecideNavigation(Unknown("https://www.youtube-nocookie.com/embed/abc", user: true), origin));
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, builder.DecideNavigation(Unknown("https://www.youtube-nocookie.com/embed/abc", user: true, link: null), origin));
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, builder.DecideNavigation(Unknown("https://www.youtube-nocookie.com/watch", link: true), origin));
+        // A link that the user activated keeps going to the system browser.
+        Assert.AreEqual(NeoDecisionAction.OpenExternal, builder.DecideNavigation(Unknown("https://www.youtube-nocookie.com/watch", user: true, link: true), origin));
+        // Every other address is decided as one of the main frame.
+        Assert.AreEqual(NeoDecisionAction.Allow, builder.DecideNavigation(Unknown("app://neoastra/page.html"), origin));
+        Assert.AreEqual(NeoDecisionAction.OpenExternal, builder.DecideNavigation(Unknown("https://example.com/", user: true), origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(Unknown("https://example.com/"), origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(Unknown("https://evil.test/", user: true, link: true), origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(Unknown("http://www.youtube-nocookie.com/embed/abc"), origin));
+
+        // Without the external-link policy the link has nowhere else to go, and without the list nothing is a frame origin.
+        var framesOnly = CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://www.youtube-nocookie.com");
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, framesOnly.DecideNavigation(Unknown("https://www.youtube-nocookie.com/watch", user: true, link: true), origin));
+        Assert.AreEqual(NeoDecisionAction.Cancel, CreateBuilder(ApplicationPermission()).DecideNavigation(Unknown("https://www.youtube-nocookie.com/embed/abc"), origin));
+
+        // An engine that told the main frame gets no such answer.
+        Assert.AreEqual(NeoDecisionAction.Cancel, framesOnly.DecideNavigation(new NeoNavigationRequest(new Uri("https://www.youtube-nocookie.com/embed/abc")), origin));
+    }
+
+    [TestMethod]
+    public void PackagedDocumentsLimitTheirFramesToTheFrameOrigins()
+    {
+        Assert.AreEqual("frame-src 'self'", CreateBuilder(ApplicationPermission()).FrameContentSecurityPolicy());
+        var builder = CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://www.youtube-nocookie.com", "HTTPS://ExAmPle.com:443/", "https://bücher.test:8443");
+        Assert.AreEqual("frame-src 'self' https://example.com https://www.youtube-nocookie.com https://xn--bcher-kva.test:8443", builder.FrameContentSecurityPolicy());
+
+        // The longest list that AllowFrameOrigins takes still fits the policy that a provider adds.
+        var longest = Enumerable.Range(0, 128).Select(static i => $"https://{i:d3}{new string('a', 60)}.{new string('b', 63)}.{new string('c', 63)}.{new string('d', 61)}:8443").ToArray();
+        var policy = CreateBuilder(ApplicationPermission()).AllowFrameOrigins(longest).FrameContentSecurityPolicy();
+        Assert.IsTrue(policy.Length > 128 * 253 && policy.Length <= NeoManifestResourceProvider.MaximumAddedContentSecurityPolicyLength);
+    }
+
+    [TestMethod]
     public void FrameOriginsUseExactHostsAndEffectivePorts()
     {
         var builder = CreateBuilder(ApplicationPermission())
-            .AllowFrameOrigins("HTTPS://ExAmPle.com:443/", "https://bücher.test", "https://[::1]:8443")
+            .AllowFrameOrigins("HTTPS://ExAmPle.com:443/", "https://bücher.test", "https://127.0.0.1:8443")
             .OpenAnyWebLinkInSystemBrowser();
         var app = new Uri("app://neoastra");
         NeoDecisionAction Frame(string url) => builder.DecideNavigation(new Uri(url), false, true, app);
@@ -202,8 +249,8 @@ public sealed class NeoAppTests
         Assert.AreEqual(NeoDecisionAction.Allow, Frame($"https://example.com/embed?state={new string('a', 8192)}"), "Only the origin of a frame document is matched.");
         Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://user@example.com/embed"));
         Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://xn--bcher-kva.test:443/"));
-        Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://[0:0:0:0:0:0:0:1]:8443/embed"));
-        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://[::1]/"));
+        Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://127.0.0.1:8443/embed"));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://127.0.0.1/"));
         Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://example.com./"));
         Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://elsewhere.test/"));
         Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://a\uFF0F.test/"), false, false, new Uri("https://127.0.0.1:5173")));
@@ -219,7 +266,8 @@ public sealed class NeoAppTests
         Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins("https://example.com", null!));
         foreach (var invalid in new[] { "", " ", " https://example.com", "https://example.com ", "https://*.example.com",
             "https://@example.com", "https://example.com:0", "https://example.com:", "https://example.com/../",
-            "https://example.com//", "https://example.com?x", "https://example.com#fragment", "https://a\uFF0F.test" })
+            "https://example.com//", "https://example.com?x", "https://example.com#fragment", "https://a\uFF0F.test",
+            "https://[::1]", "https://[::1]:8443" })
             Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins(invalid), invalid);
         Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins("https://bücher.test/", "https://xn--bcher-kva.test:443"));
         Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins(Enumerable.Range(0, 129).Select(i => $"https://h{i}.test").ToArray()));

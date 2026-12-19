@@ -9,6 +9,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -745,6 +746,147 @@ void test_history_navigation_setting_reaches_the_view(neoastra_app_t* app) {
     neoastra_environment_release(environment);
 }
 
+// The host of the frame test: what the view asked it about, and what became of its navigations. It allows the pages of the
+// application, allows the host "embedded", the origin that nothing answers and an address without an origin in a subframe
+// only, and cancels everything else. With allow_embedded it allows the host "embedded" in any frame.
+struct frame_events {
+    std::vector<std::pair<std::string, uint64_t>> requests;
+    unsigned completed{}, failed{};
+    bool allow_embedded{};
+    std::string unreachable_origin;
+};
+// An origin of the loopback address whose port nothing listens on: the port that the system gave a socket that is closed again.
+std::string unreachable_loopback_origin() {
+    GError* error{};
+    GSocket* socket = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, &error);
+    assert(socket && !error);
+    GInetAddress* loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+    GSocketAddress* any_port = g_inet_socket_address_new(loopback, 0);
+    assert(g_socket_bind(socket, any_port, FALSE, &error) && !error);
+    GSocketAddress* bound = g_socket_get_local_address(socket, &error);
+    assert(bound && !error);
+    const auto port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
+    assert(g_socket_close(socket, &error) && !error);
+    g_object_unref(bound);
+    g_object_unref(any_port);
+    g_object_unref(loopback);
+    g_object_unref(socket);
+    return "http://127.0.0.1:" + std::to_string(port);
+}
+std::string host_of(const std::string& uri) {
+    const auto start = uri.find("://");
+    if (start == std::string::npos) return {};
+    return uri.substr(start + 3, uri.find('/', start + 3) - start - 3);
+}
+void NEOASTRA_CALL decide_frame_navigation(void* context, const neoastra_event_t* event) {
+    auto* events = static_cast<frame_events*>(context);
+    if (event->header.type == NEOASTRA_EVENT_NAVIGATION_COMPLETED) ++events->completed;
+    if (event->header.type == NEOASTRA_EVENT_NAVIGATION_FAILED) ++events->failed;
+    if (event->header.type != NEOASTRA_EVENT_NAVIGATION_REQUESTED) return;
+    const std::string uri(reinterpret_cast<const char*>(event->uri.data), static_cast<size_t>(event->uri.length));
+    events->requests.emplace_back(uri, event->value);
+    const auto host = host_of(uri);
+    neoastra_decision_response_t response{};
+    response.size = sizeof(response);
+    response.version = 1;
+    response.action = host == "app" || (host == "embedded" && events->allow_embedded) ? NEOASTRA_DECISION_ALLOW
+        : host == "embedded" || uri.rfind(events->unreachable_origin + "/", 0) == 0 || uri.rfind("data:", 0) == 0 ? NEOASTRA_DECISION_ALLOW_SUBFRAME : NEOASTRA_DECISION_CANCEL;
+    assert(neoastra_decision_complete(event->decision, &response, nullptr) == NEOASTRA_OK);
+}
+// Every address of the scheme is a document that tells its parent, when it has one, which host it was loaded from.
+neoastra_result_t NEOASTRA_CALL serve_frame_page(void* context, const neoastra_resource_request_t* request, neoastra_resource_response_t* response) {
+    static const std::string body = "<!doctype html><title>page</title><script>if(parent!==window)parent.postMessage('framed:'+location.host,'*')</script>";
+    static const std::string mime = "text/html";
+    static_cast<std::vector<std::string>*>(context)->emplace_back(reinterpret_cast<const char*>(request->uri.data), static_cast<size_t>(request->uri.length));
+    response->status_code = 200;
+    response->body_kind = NEOASTRA_RESOURCE_BODY_BYTES;
+    response->bytes = reinterpret_cast<const uint8_t*>(body.data());
+    response->byte_length = body.size();
+    response->content_length = body.size();
+    response->mime_type = string_view(mime);
+    return NEOASTRA_OK;
+}
+
+// WebKitGTK does not tell the frame of a navigation when it asks about it. An address that the host allows in a subframe only
+// loads in a frame, and is refused as the document of the main frame once its response tells the frame.
+void test_an_address_allowed_in_a_subframe_does_not_load_in_the_main_frame(neoastra_app_t* app) {
+    std::vector<std::string> served;
+    const std::string name = "frames";
+    neoastra_custom_scheme_t scheme{};
+    scheme.size = sizeof(scheme);
+    scheme.version = 1;
+    scheme.name = string_view(name);
+    scheme.flags = NEOASTRA_CUSTOM_SCHEME_HAS_AUTHORITY | NEOASTRA_CUSTOM_SCHEME_SECURE;
+    scheme.resource_provider = serve_frame_page;
+    scheme.resource_provider_context = &served;
+    neoastra_environment_options_t options{};
+    options.size = sizeof(options);
+    options.version = 1;
+    options.private_mode = 1;
+    options.custom_scheme_count = 1;
+    options.custom_schemes = &scheme;
+    options.custom_scheme_stride = sizeof(scheme);
+    completion created;
+    assert(neoastra_environment_create_async(app, &options, environment_created, &created, nullptr, nullptr) == NEOASTRA_OK);
+    wait_for(created);
+    assert(created.result == NEOASTRA_OK && created.value);
+    auto* environment = static_cast<neoastra_environment_t*>(created.value);
+    auto* window = create_window(app);
+    auto* view = create_view(environment, window);
+    frame_events events;
+    assert(neoastra_view_set_event_callback(view, decide_frame_navigation, &events) == NEOASTRA_OK);
+    const std::string home = "frames://app/home";
+    assert(neoastra_view_navigate(view, string_view(home), nullptr) == NEOASTRA_OK);
+    wait_until([&] { return events.completed == 1; });
+    // The request of the main frame says that its frame is not known, and is reported as one of the main frame.
+    const uint64_t unknown_main = NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME | NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN;
+    assert(events.requests.size() == 1 && events.requests[0].first == home && (events.requests[0].second & unknown_main) == unknown_main);
+    const auto served_from = [&](const std::string& uri) { return std::count(served.begin(), served.end(), uri); };
+    const auto frame = [&](const std::string& uri) {
+        assert(evaluate(view, "{const frame=document.createElement('iframe');frame.src='" + uri + "';document.body.append(frame);1}") == "1");
+    };
+
+    // In a frame the address loads, and so does a second one of its origin.
+    assert(evaluate(view, "window.framed=[];addEventListener('message',event=>framed.push(event.data));1") == "1");
+    frame("frames://embedded/first");
+    wait_until([&] { return evaluate(view, "framed.join()") == "\"framed:embedded\""; });
+    assert((events.requests.back().second & unknown_main) == unknown_main);
+
+    // As the document of the main frame it is requested and its response is refused: the view stays on its page.
+    assert(evaluate(view, "location.href='frames://embedded/top';1") == "1");
+    wait_until([&] { return events.failed == 1; });
+    assert(served_from("frames://embedded/top") == 1);
+    assert(std::string(webkit_web_view_get_uri(web_view(view))) == home);
+    assert(evaluate(view, "location.host+'/'+framed.length") == "\"app/1\"");
+
+    // An address without an origin has no response to check, so it is canceled. What the host cancels is not requested.
+    frame("data:text/html,<script>parent.postMessage(`framed:data`,`*`)</script>");
+    frame("frames://other/page");
+    frame("frames://embedded/second");
+    wait_until([&] { return evaluate(view, "framed.join()") == "\"framed:embedded,framed:embedded\""; });
+    assert(served_from("frames://other/page") == 0 && served_from("frames://embedded/second") == 1);
+
+    // The origin stays one of subframes for the view: a later answer that allows it does not let it into the main frame.
+    events.allow_embedded = true;
+    assert(evaluate(view, "location.href='frames://embedded/later';1") == "1");
+    wait_until([&] { return events.failed == 2; });
+    assert(served_from("frames://embedded/later") == 1);
+    assert(evaluate(view, "location.host+'/'+framed.length") == "\"app/2\"");
+
+    // A request that fails has no response to refuse. WebKitGTK would show its error page as a document of the address that
+    // failed: the view shows none, and stays on its page.
+    events.unreachable_origin = unreachable_loopback_origin();
+    assert(evaluate(view, "location.href='" + events.unreachable_origin + "/top';1") == "1");
+    wait_until([&] { return events.failed == 3; });
+    assert(evaluate(view, "location.host+'/'+framed.length") == "\"app/2\"");
+    assert(std::string(webkit_web_view_get_uri(web_view(view))) == home);
+
+    assert(neoastra_view_set_event_callback(view, nullptr, nullptr) == NEOASTRA_OK);
+    neoastra_view_release(view);
+    neoastra_window_release(window);
+    neoastra_environment_release(environment);
+}
+
 // The views of a window are stacked in the order they were created in, the newest on top, and each of them goes away
 // without taking another one with it. A second view used to take the place of the first, whose widget was destroyed.
 void test_views_share_their_window(neoastra_app_t* app) {
@@ -1451,6 +1593,7 @@ int main() {
     test_a_microphone_and_a_camera_are_asked_about_one_by_one(app);
     test_file_input_waits_for_a_deferred_answer(app);
     test_history_navigation_setting_reaches_the_view(app);
+    test_an_address_allowed_in_a_subframe_does_not_load_in_the_main_frame(app);
     test_peer_connections_setting_reaches_the_view(app);
     test_user_data_roots(app, base);
 

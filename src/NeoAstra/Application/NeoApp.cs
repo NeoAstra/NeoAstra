@@ -235,7 +235,7 @@ public sealed class NeoAppBuilder
     /// <summary>Allows subframes of the main view to load documents from exact HTTPS origins.</summary>
     /// <param name="allowedOrigins">
     /// One to 128 distinct HTTPS origins, such as <c>https://www.youtube-nocookie.com</c>, without credentials, path, query,
-    /// fragment, or wildcard.
+    /// fragment, or wildcard. The host is a name or an IPv4 address: a content security policy cannot name an IPv6 address.
     /// </param>
     /// <returns>This builder.</returns>
     /// <remarks>
@@ -246,9 +246,18 @@ public sealed class NeoAppBuilder
     /// <c>frame-src</c> directive in its content security policy.
     /// </para>
     /// <para>
-    /// The list takes effect on Windows, macOS, and iOS. WebKitGTK reports every navigation as one of the main frame, so a
-    /// frame of another origin stays canceled on Linux. Android does not ask the host about the HTTP(S) navigations of a
-    /// subframe, so only the <c>frame-src</c> directive limits the frames there, with or without this call.
+    /// A packaged application also serves its documents with a second policy, <c>frame-src 'self'</c> followed by the
+    /// listed origins, with or without this call. The browser enforces it for the frames of those documents on every
+    /// platform. It is what limits the frames on Android, where the WebView does not ask the host about the HTTP(S)
+    /// navigations of a subframe. It does not reach the frames that an embedded page opens inside itself, and a
+    /// development server serves the documents without it.
+    /// </para>
+    /// <para>
+    /// WebKitGTK tells the frame of a navigation only when the response arrives. On Linux the request for a listed
+    /// origin is therefore sent in any frame, and its response is refused as the document of the main frame, as is the
+    /// error page of a request that failed. A link that the user activates there opens in the system browser when the
+    /// external-link policy has its address, also from inside a frame. Any other navigation of the main frame to a listed
+    /// origin, such as a form or a script that runs on a click, opens nothing on Linux.
     /// </para>
     /// <para>
     /// Frames of these origins get no bridge and none of the browser permissions of the application. The file-chooser
@@ -268,7 +277,8 @@ public sealed class NeoAppBuilder
             // Check the original authority before Uri normalizes away dot segments or empty user information.
             const string prefix = "https://";
             if (string.IsNullOrEmpty(origin) || !origin.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                origin.Any(char.IsWhiteSpace) || !Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Port == 0)
+                origin.Any(char.IsWhiteSpace) || !Uri.TryCreate(origin, UriKind.Absolute, out var uri) || uri.Port == 0 ||
+                uri.HostNameType == UriHostNameType.IPv6)
                 throw new ArgumentException("Frame origins must be exact HTTPS origins.", nameof(allowedOrigins));
             var authority = origin.AsSpan(prefix.Length);
             if (authority.EndsWith('/')) authority = authority[..^1];
@@ -527,7 +537,7 @@ public sealed class NeoAppBuilder
                 environment = await application.CreateEnvironmentAsync(
                     new NeoEnvironmentOptions
                     {
-                        CustomSchemes = [NeoCustomScheme.Application("app", new NeoManifestResourceProvider(assetRoot, assetManifest))],
+                        CustomSchemes = [NeoCustomScheme.Application("app", new NeoManifestResourceProvider(assetRoot, assetManifest, FrameContentSecurityPolicy()))],
                     },
                     cancellationToken).ConfigureAwait(true);
                 _target = new Uri("app://neoastra/index.html");
@@ -593,7 +603,7 @@ public sealed class NeoAppBuilder
     // What the main view decides itself, before its first navigation: where it navigates, its file inputs and its permissions.
     internal void ApplyViewPolicy(global::NeoAstra.NeoAstra view, Uri trustedOrigin)
     {
-        view.NavigationRequested = request => ValueTask.FromResult(new NeoNavigationDecision(DecideNavigation(request.Uri, request.IsMainFrame, request.IsUserInitiated, trustedOrigin)));
+        view.NavigationRequested = request => ValueTask.FromResult(new NeoNavigationDecision(DecideNavigation(request, trustedOrigin)));
         view.NewWindowRequested = request => ValueTask.FromResult(new NeoNewWindowDecision(DecideNewWindow(request.TargetUri, request.IsUserInitiated)));
         if (_externalLinkCompleted is { } externalLinkCompleted) view.ExternalOpenCompleted += (_, outcome) => externalLinkCompleted(outcome);
         if (_fileChooser is { } fileChooser) view.FileChooserRequested = fileChooser;
@@ -710,10 +720,34 @@ public sealed class NeoAppBuilder
     internal NeoDecisionAction DecideNavigation(Uri target, bool isMainFrame, bool isUserInitiated, Uri trustedOrigin)
     {
         ArgumentNullException.ThrowIfNull(target);
+        return DecideNavigation(new NeoNavigationRequest(target, isMainFrame, isUserInitiated), trustedOrigin);
+    }
+
+    internal NeoDecisionAction DecideNavigation(NeoNavigationRequest request, Uri trustedOrigin)
+    {
+        ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(trustedOrigin);
+        var target = request.Uri;
         if (HasSameOrigin(target, trustedOrigin)) return NeoDecisionAction.Allow;
-        if (!isMainFrame && _frameOrigins?.ContainsOriginOf(target) == true) return NeoDecisionAction.Allow;
-        return isMainFrame && IsAllowedExternalLink(target, isUserInitiated) ? NeoDecisionAction.OpenExternal : NeoDecisionAction.Cancel;
+        var isFrameOrigin = _frameOrigins?.ContainsOriginOf(target) == true;
+        if (isFrameOrigin && !request.IsMainFrame) return NeoDecisionAction.Allow;
+        var isExternalLink = request.IsMainFrame && IsAllowedExternalLink(target, request.IsUserInitiated);
+        // WebKitGTK does not tell the frame of a request. A frame origin is then allowed in a subframe only, which the view
+        // checks when the response arrives. A link that the user activated still goes to the system browser when the
+        // external-link policy has its address, whichever frame it is in: a link of the main document must not be lost.
+        if (isFrameOrigin && !request.IsMainFrameKnown && !(isExternalLink && request.IsLinkActivation == true)) return NeoDecisionAction.AllowSubframe;
+        return isExternalLink ? NeoDecisionAction.OpenExternal : NeoDecisionAction.Cancel;
+    }
+
+    // The frames that the navigation policy allows, as a policy of the documents of the packaged application. The browser
+    // enforces it for the frames of those documents, also where the engine does not ask the host about the navigation of a
+    // frame, as the Android WebView does not. An origin of the default port is written without it, as pages write it.
+    internal string FrameContentSecurityPolicy()
+    {
+        const string defaultPort = ":443";
+        return _frameOrigins is null ? "frame-src 'self'" : "frame-src 'self' " + string.Join(' ', _frameOrigins.Origins
+            .Select(static origin => origin.EndsWith(defaultPort, StringComparison.Ordinal) ? origin[..^defaultPort.Length] : origin)
+            .Order(StringComparer.Ordinal));
     }
 
     internal NeoDecisionAction DecideNewWindow(Uri? target, bool isUserInitiated) =>

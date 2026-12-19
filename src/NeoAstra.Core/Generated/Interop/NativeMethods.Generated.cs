@@ -202,9 +202,10 @@ namespace NeoAstra.Interop.Generated
             /// <summary>
             /// Peer connections (WebRTC: RTCPeerConnection and the interfaces that come with it) of the documents the view loads
             /// from then on, in every frame. Off is held by the engine, not by a script: WKWebView (the PeerConnectionEnabled
-            /// preference) and WebKitGTK (enable-webrtc, which WebKitGTK leaves off unless it is turned on here) take it; WebView2
+            /// preference) and WebKitGTK (enable-webrtc, whose default depends on the build of WebKitGTK) take it; WebView2
             /// and the Android WebView have no such switch and refuse off with NEOASTRA_ERROR_NOT_SUPPORTED, as does a WebKit
             /// without the preference. Set it before the first navigation: a document that is already loaded keeps what it has.
+            /// A popup view starts with the setting of its opener and has its own from then on.
             /// </summary>
             NEOASTRA_VIEW_SETTING_PEER_CONNECTIONS = unchecked((uint)8),
         }
@@ -226,7 +227,7 @@ namespace NeoAstra.Interop.Generated
         }
 
         /// <summary>
-        /// OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it.
+        /// OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it. ALLOW_SUBFRAME answers a navigation request only: it allows the navigation in a subframe and cancels it in the main frame. Where the request came with NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN, the request is sent, and the view refuses from then on every response of the origin of that address that turns out to be the document of its main frame, and shows no error page for a request of that origin that failed; an address without an origin is canceled, as is one of more than 256 such origins in a view. A library from before it refuses it as an invalid argument.
         /// </summary>
         public enum neoastra_decision_action : uint
         {
@@ -243,6 +244,8 @@ namespace NeoAstra.Interop.Generated
             NEOASTRA_DECISION_DOWNLOAD = unchecked((uint)5),
 
             NEOASTRA_DECISION_HANDLED_EXTERNAL = unchecked((uint)6),
+
+            NEOASTRA_DECISION_ALLOW_SUBFRAME = unchecked((uint)7),
         }
 
         public enum neoastra_decision_kind : uint
@@ -1330,7 +1333,7 @@ namespace NeoAstra.Interop.Generated
         }
 
         /// <summary>
-        /// OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it.
+        /// OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it. ALLOW_SUBFRAME answers a navigation request only: it allows the navigation in a subframe and cancels it in the main frame. Where the request came with NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN, the request is sent, and the view refuses from then on every response of the origin of that address that turns out to be the document of its main frame, and shows no error page for a request of that origin that failed; an address without an origin is canceled, as is one of more than 256 such origins in a view. A library from before it refuses it as an invalid argument.
         /// </summary>
         public readonly partial record struct neoastra_decision_action_t(NativeMethods.neoastra_decision_action Value)
         {

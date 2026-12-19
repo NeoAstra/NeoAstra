@@ -1625,6 +1625,11 @@ public sealed class NeoAstra : IAsyncDisposable
     private const ulong NewWindowRequestUserInitiated = 1UL << 0;
     private const ulong RequestLinkActivated = 1UL << 2;
     private const ulong RequestLinkActivationReported = 1UL << 3;
+    private const ulong NavigationRequestFrameUnknown = 1UL << 8;
+
+    // WebKitGTK sets the bit, because it does not tell the frame of a navigation request. A native library from before the
+    // bit reports the main frame there without it.
+    internal static bool DecodeMainFrameKnown(ulong value) => (value & NavigationRequestFrameUnknown) == 0;
 
     // A backend, or a native library from before the bit existed, that does not report link activation leaves it unknown.
     internal static bool? DecodeLinkActivation(ulong value) =>
@@ -1648,7 +1653,7 @@ public sealed class NeoAstra : IAsyncDisposable
     {
         var handler = NavigationRequested;
         if (handler is null || value.decision.Handle == 0 || uri is null) return;
-        StartDecision(value.decision.Handle, () => handler(new NeoNavigationRequest(uri, (value.value & NavigationRequestMainFrame) != 0, (value.value & NavigationRequestUserInitiated) != 0) { IsLinkActivation = DecodeLinkActivation(value.value), Kind = DecodeNavigationKind(value.value) }),
+        StartDecision(value.decision.Handle, () => handler(new NeoNavigationRequest(uri, (value.value & NavigationRequestMainFrame) != 0, (value.value & NavigationRequestUserInitiated) != 0) { IsLinkActivation = DecodeLinkActivation(value.value), Kind = DecodeNavigationKind(value.value), IsMainFrameKnown = DecodeMainFrameKnown(value.value) }),
             static decision => new DecisionResponse(decision.Action), new DecisionResponse(NeoDecisionAction.Default));
     }
 

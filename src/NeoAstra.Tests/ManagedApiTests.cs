@@ -587,6 +587,21 @@ public sealed class ManagedApiTests
     }
 
     [TestMethod]
+    public void MainFrame_IsKnownUnlessTheBackendSaysOtherwise()
+    {
+        // The bit 8 of the value of a navigation request, which WebKitGTK sets next to the bit of the main frame.
+        Assert.IsTrue(NeoAstra.DecodeMainFrameKnown(0));
+        Assert.IsTrue(NeoAstra.DecodeMainFrameKnown(1 | 2 | 4 | 8 | (3 << 4)));
+        Assert.IsFalse(NeoAstra.DecodeMainFrameKnown(1 | (1UL << 8)));
+        Assert.IsFalse(NeoAstra.DecodeMainFrameKnown((1UL << 8) | 2 | (1 << 4)));
+        Assert.IsTrue(new NeoNavigationRequest(new Uri("https://example.com/")).IsMainFrameKnown);
+
+        // The answer for such a request has the number that native/include/neoastra.h gives it.
+        Assert.AreEqual(NeoDecisionAction.AllowSubframe, NeoNavigationDecision.AllowSubframe.Action);
+        Assert.AreEqual(7, (int)NeoDecisionAction.AllowSubframe);
+    }
+
+    [TestMethod]
     public void NavigationKind_IsUnknownUnlessTheBackendReportsIt()
     {
         // The kind is a number in the bits 4 to 7 of the value of a navigation request, next to the bits of the test above.

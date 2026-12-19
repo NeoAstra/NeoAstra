@@ -395,6 +395,9 @@ struct neoastra_decision final : neo_ref_counted {
     void (*popup_context_release)(void*) noexcept{};
     // The address of a navigation or new-window request, which an OPEN_EXTERNAL response sends outside the view.
     std::string external_uri;
+    // The value of the NEOASTRA_EVENT_NAVIGATION_REQUESTED that asked, which tells an ALLOW_SUBFRAME response the frame. A
+    // request that was not raised is one of the main frame, where that response cancels.
+    uint64_t navigation_flags{NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME};
 
     void detach_owner() noexcept;
     void attach_app(neoastra_app_t* app) noexcept;

@@ -37,7 +37,7 @@ assuming that every browser engine supports every portable event.
 | User gesture of a navigation or new-window request (`IsUserInitiated`) | Reported by the engine; a script of the host counts as one | Only a link that the user clicked or activated with Enter | Reported by the engine |
 | Link activation of a request (`IsLinkActivation`) | Not exposed | Available | Available |
 | Redirect told apart from a user-initiated navigation | Available | Not exposed | Available |
-| Navigation request for a link in a subframe | Available | Available | Raised as one of the main frame |
+| Navigation request for a link in a subframe | Available | Available | Raised as one of the main frame, with `IsMainFrameKnown` false |
 | Microphone or camera of a page (`getUserMedia`) | Available | Available from macOS 12, in an application whose bundle says why it wants the device | Available |
 | Origin of a permission request (`NeoPermissionRequest.Origin`) | The document that asks | The document that asks | The page of the view for a microphone or a camera; none for the other kinds |
 | User action of a permission request (`NeoPermissionRequest.IsUserInitiated`) | Reported by the engine | Not exposed; always `false` | Not exposed; always `false` |
@@ -99,6 +99,18 @@ subframes. Both reach `NavigationRequested`, including redirects, with `IsMainFr
 target, not the initiator. Do not infer this flag from a resource request: see
 [custom schemes and the managed bridge](#custom-schemes-and-the-managed-bridge). For the limits of
 `AllowFrameOrigins` on other platforms see [embedding HTTPS pages](capabilities-and-security.md#embedding-https-pages).
+
+WebKitGTK tells the frame of a navigation with its response, not with the navigation action that
+`NavigationRequested` reports. On Linux `IsMainFrame` is therefore `true` for every request, and
+`NeoNavigationRequest.IsMainFrameKnown` is `false`. A handler answers
+`NeoNavigationDecision.AllowSubframe` for an address that only a subframe may load: the request is
+sent, and the view refuses the response when it is the document of the main frame. The view keeps
+the origin of such an address for as long as it lives, up to 256 origins, and refuses every later
+response of that origin as its main document, as well as the error page of a request of that origin
+that failed. It cancels an address without an origin, such as a
+`data:` address, because that has no origin to keep. On the other platforms `AllowSubframe` allows a
+subframe and cancels the main frame at once. The Android WebView raises no `NavigationRequested` for
+the HTTP(S) navigations of a subframe.
 
 History navigation was observed on Windows 11 with the WebView2 Runtime 154, with the buttons of a
 mouse and the browser commands of a keyboard sent to the view as input. The back and forward buttons

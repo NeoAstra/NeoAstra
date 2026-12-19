@@ -41,6 +41,37 @@ public sealed class CustomSchemeFrameTests
         }, customSchemes: [NeoCustomScheme.Application("app", site)]);
     }
 
+    // NeoApp adds a frame-src policy to the policy of the manifest, after a comma. The browser must apply both.
+    [TestMethod]
+    public async Task AProviderResponseAppliesEachPolicyOfItsContentSecurityPolicy()
+    {
+        const string listen = "<!doctype html><title>Frames</title><script src=\"listen.js\"></script><iframe src=\"frame.html\"></iframe>";
+        var site = new HeaderSite("app");
+        site.Add("allowed.html", "text/html; charset=utf-8", listen,
+            new Dictionary<string, string> { ["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; frame-src 'self', frame-src 'self' https://example.com:443" });
+        site.Add("refused.html", "text/html; charset=utf-8", listen,
+            new Dictionary<string, string> { ["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; frame-src 'self', frame-src https://example.com:443" });
+        site.Add("listen.js", "text/javascript; charset=utf-8",
+            "globalThis.violations = []; globalThis.framed = 0; document.addEventListener('securitypolicyviolation', event => globalThis.violations.push(event.effectiveDirective));",
+            new Dictionary<string, string>());
+        site.Add("frame.html", "text/html; charset=utf-8", "<!doctype html><title>Frame</title><script src=\"frame.js\"></script>", new Dictionary<string, string>());
+        site.Add("frame.js", "text/javascript; charset=utf-8", "parent.framed++;", new Dictionary<string, string>());
+
+        await LiveBrowser.RunAsync(new Dictionary<string, string>(), async session =>
+        {
+            session.Stage = "a frame that both policies allow";
+            await session.NavigateAsync("allowed.html");
+            await session.WaitUntilAsync("globalThis.framed === 1");
+            Assert.AreEqual("0", await session.View.EvaluateScriptAsync("globalThis.violations.length", session.CancellationToken));
+
+            session.Stage = "a frame that the second policy refuses";
+            await session.NavigateAsync("refused.html");
+            await session.WaitUntilAsync("globalThis.violations.includes('frame-src')");
+            Assert.AreEqual("0", await session.View.EvaluateScriptAsync("globalThis.framed", session.CancellationToken), "The frame loaded despite the second policy of the response.");
+            Assert.IsFalse(site.Requests.Any(static request => request.Uri.AbsolutePath == "/frame.js" && request.Headers.TryGetValue("Referer", out var referrer) && referrer.Contains("refused", StringComparison.Ordinal)));
+        }, customSchemes: [NeoCustomScheme.Application("app", site)]);
+    }
+
     // WebView2 gives every frame a chrome.webview of its own, but raises the WebMessageReceived event of the view for the
     // messages of the top-level document only, and posts the messages of the host to that document only.
     [TestMethod]

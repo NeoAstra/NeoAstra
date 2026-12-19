@@ -90,8 +90,8 @@ typedef enum neoastra_view_setting : uint32_t { NEOASTRA_VIEW_SETTING_BROWSER_AC
     NEOASTRA_VIEW_SETTING_PEER_CONNECTIONS = 8 } neoastra_view_setting_t;
 typedef enum neoastra_option_state : uint32_t { NEOASTRA_OPTION_DEFAULT = 0, NEOASTRA_OPTION_ENABLED = 1, NEOASTRA_OPTION_DISABLED = 2 } neoastra_option_state_t;
 typedef enum neoastra_script_injection_time : uint32_t { NEOASTRA_SCRIPT_DOCUMENT_START = 0, NEOASTRA_SCRIPT_DOCUMENT_END = 1 } neoastra_script_injection_time_t;
-/** OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it. */
-typedef enum neoastra_decision_action : uint32_t { NEOASTRA_DECISION_DEFAULT = 0, NEOASTRA_DECISION_ALLOW = 1, NEOASTRA_DECISION_DENY = 2, NEOASTRA_DECISION_CANCEL = 3, NEOASTRA_DECISION_OPEN_EXTERNAL = 4, NEOASTRA_DECISION_DOWNLOAD = 5, NEOASTRA_DECISION_HANDLED_EXTERNAL = 6 } neoastra_decision_action_t;
+/** OPEN_EXTERNAL answers a navigation or new-window request by leaving the view where it is and handing the requested address to the system, which opens it in the default browser. Only an absolute http or https address with a host and without credentials is handed over; NEOASTRA_EVENT_EXTERNAL_OPEN_COMPLETED then tells what became of it. ALLOW_SUBFRAME answers a navigation request only: it allows the navigation in a subframe and cancels it in the main frame. Where the request came with NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN, the request is sent, and the view refuses from then on every response of the origin of that address that turns out to be the document of its main frame, and shows no error page for a request of that origin that failed; an address without an origin is canceled, as is one of more than 256 such origins in a view. A library from before it refuses it as an invalid argument. */
+typedef enum neoastra_decision_action : uint32_t { NEOASTRA_DECISION_DEFAULT = 0, NEOASTRA_DECISION_ALLOW = 1, NEOASTRA_DECISION_DENY = 2, NEOASTRA_DECISION_CANCEL = 3, NEOASTRA_DECISION_OPEN_EXTERNAL = 4, NEOASTRA_DECISION_DOWNLOAD = 5, NEOASTRA_DECISION_HANDLED_EXTERNAL = 6, NEOASTRA_DECISION_ALLOW_SUBFRAME = 7 } neoastra_decision_action_t;
 typedef enum neoastra_decision_kind : uint32_t { NEOASTRA_DECISION_UNKNOWN = 0, NEOASTRA_DECISION_NAVIGATION = 1, NEOASTRA_DECISION_NEW_WINDOW = 2, NEOASTRA_DECISION_PERMISSION = 3, NEOASTRA_DECISION_DOWNLOAD_REQUEST = 4, NEOASTRA_DECISION_SCRIPT_DIALOG = 5, NEOASTRA_DECISION_FILE_CHOOSER = 6, NEOASTRA_DECISION_AUTHENTICATION = 7, NEOASTRA_DECISION_CERTIFICATE_ERROR = 8, NEOASTRA_DECISION_FULLSCREEN = 9, NEOASTRA_DECISION_CLIENT_CERTIFICATE = 10, NEOASTRA_DECISION_WINDOW_CLOSE = 11, NEOASTRA_DECISION_APPLICATION_QUIT = 12 } neoastra_decision_kind_t;
 /** Portable reason for a native window close request. */
 typedef enum neoastra_window_close_reason : uint32_t { NEOASTRA_WINDOW_CLOSE_USER = 0, NEOASTRA_WINDOW_CLOSE_OWNER = 1, NEOASTRA_WINDOW_CLOSE_APPLICATION_QUIT = 2, NEOASTRA_WINDOW_CLOSE_SESSION_END = 3, NEOASTRA_WINDOW_CLOSE_SYSTEM = 4, NEOASTRA_WINDOW_CLOSE_PROGRAMMATIC = 5 } neoastra_window_close_reason_t;
@@ -163,7 +163,10 @@ typedef uint64_t neoastra_data_kind_t;
    host, a link, a form or a script asks for, RELOAD for the document of the frame loaded again, BACK_FORWARD for an entry of the
    history. UNKNOWN is a request whose kind the engine does not tell: WebView2 tells it from the runtime 115 on, and WKWebView and
    WebKitGTK name the reload and the history navigation of a submitted form with one type that does not tell which it is. A
-   library from before these bits leaves them UNKNOWN too. */
+   library from before these bits leaves them UNKNOWN too.
+   FRAME_UNKNOWN says that the engine does not tell the frame of a navigation request, and MAIN_FRAME is then set whatever the
+   frame: WebKitGTK tells the frame only when the response arrives. NEOASTRA_DECISION_ALLOW_SUBFRAME answers such a request for
+   an address that only a subframe may load. */
 #define NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME (UINT64_C(1) << 0)
 #define NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED (UINT64_C(1) << 1)
 #define NEOASTRA_NEW_WINDOW_REQUEST_USER_INITIATED (UINT64_C(1) << 0)
@@ -174,6 +177,7 @@ typedef uint64_t neoastra_data_kind_t;
 #define NEOASTRA_NAVIGATION_REQUEST_KIND_NEW_DOCUMENT (UINT64_C(1) << 4)
 #define NEOASTRA_NAVIGATION_REQUEST_KIND_RELOAD (UINT64_C(2) << 4)
 #define NEOASTRA_NAVIGATION_REQUEST_KIND_BACK_FORWARD (UINT64_C(3) << 4)
+#define NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN (UINT64_C(1) << 8)
 /* Bits of the native_code of NEOASTRA_EVENT_PERMISSION_REQUESTED, whose value is the neoastra_permission_kind_t and whose uri is
    the origin that asks, when the backend tells it. USER_INITIATED says that an action of the user started the request, and
    CAN_PERSIST that the backend keeps an answer given with persist for the next requests of that origin. A backend that cannot

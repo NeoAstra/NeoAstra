@@ -188,18 +188,28 @@ public sealed class NeoManifestResourceProvider : INeoResourceProvider
     private readonly StringComparison _comparison;
     private readonly NeoAssetManifest _manifest;
     private readonly Uri _origin;
+    private readonly string _contentSecurityPolicy;
 
     /// <summary>Creates a fail-closed production provider for a validated asset root and manifest.</summary>
     /// <param name="rootDirectory">The packaged asset root.</param>
     /// <param name="manifest">The validated manifest.</param>
     /// <exception cref="ArgumentException">The root or an existing ancestor is a link/reparse point.</exception>
     /// <exception cref="DirectoryNotFoundException">The root does not exist.</exception>
-    public NeoManifestResourceProvider(string rootDirectory, NeoAssetManifest manifest)
+    public NeoManifestResourceProvider(string rootDirectory, NeoAssetManifest manifest) : this(rootDirectory, manifest, null) { }
+
+    // The 128 frame origins of a NeoApp, each with the longest host name, are about half of it.
+    internal const int MaximumAddedContentSecurityPolicyLength = 65536;
+
+    // A response carries the policy of the manifest and, after a comma, the policy that the host adds: a browser applies
+    // each policy of such a list, so the added one can only restrict what the manifest allows.
+    internal NeoManifestResourceProvider(string rootDirectory, NeoAssetManifest manifest, string? addedContentSecurityPolicy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rootDirectory); ArgumentNullException.ThrowIfNull(manifest);
         _root = Path.GetFullPath(rootDirectory); if (!Directory.Exists(_root)) throw new DirectoryNotFoundException("The packaged asset root does not exist.");
         EnsureRootHasNoLinks(_root, nameof(rootDirectory));
         _prefix = Path.EndsInDirectorySeparator(_root) ? _root : _root + Path.DirectorySeparatorChar; _comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal; _manifest = manifest; _origin = new Uri(manifest.Origin);
+        if (addedContentSecurityPolicy is { Length: 0 or > MaximumAddedContentSecurityPolicyLength } || addedContentSecurityPolicy?.Any(static c => c is ',' or ';' or '\x7f' || c < ' ') == true) throw new ArgumentException("The added content security policy must be one directive of at most 65536 characters.", nameof(addedContentSecurityPolicy));
+        _contentSecurityPolicy = addedContentSecurityPolicy is null ? manifest.ContentSecurityPolicy : manifest.ContentSecurityPolicy + ", " + addedContentSecurityPolicy;
     }
 
     /// <inheritdoc />
@@ -217,7 +227,7 @@ public sealed class NeoManifestResourceProvider : INeoResourceProvider
         var fullPath = Path.GetFullPath(Path.Combine(_root, asset.Path.Replace('/', Path.DirectorySeparatorChar)));
         if (!fullPath.StartsWith(_prefix, _comparison) || !File.Exists(fullPath) || ContainsReparse(fullPath)) return NeoResourceResponse.Empty(403, "Forbidden");
         var info = new FileInfo(fullPath); using var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.SequentialScan); if (info.Length != asset.Length || !Convert.ToHexString(SHA256.HashData(stream)).Equals(asset.Sha256, StringComparison.OrdinalIgnoreCase)) return NeoResourceResponse.Empty(500, "Asset Integrity Failure");
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Cache-Control"] = asset.CacheControl, ["Content-Length"] = asset.Length.ToString(CultureInfo.InvariantCulture), ["Content-Security-Policy"] = _manifest.ContentSecurityPolicy, ["Referrer-Policy"] = _manifest.ReferrerPolicy, ["X-Content-Type-Options"] = "nosniff" };
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Cache-Control"] = asset.CacheControl, ["Content-Length"] = asset.Length.ToString(CultureInfo.InvariantCulture), ["Content-Security-Policy"] = _contentSecurityPolicy, ["Referrer-Policy"] = _manifest.ReferrerPolicy, ["X-Content-Type-Options"] = "nosniff" };
         return head ? NeoResourceResponse.CreateEmpty(200, "OK", asset.Length, headers, asset.ContentType) : NeoResourceResponse.CreateFile(fullPath, asset.ContentType, asset.Length, headers);
     }
 

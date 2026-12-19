@@ -414,15 +414,6 @@ checks that have not been run. Remove an entry when it is done. What an applicat
   `NavigationStarting` or `NewWindowRequested`, so it would be a value of two platforms. The items
   of the native context menu need `ContextMenuRequested` of WebView2, `willOpenMenu:` on macOS, and
   the `context-menu` signal of WebKitGTK, with a portable list of items that does not exist yet.
-- **Linux: every navigation request is reported for the main frame.** `decide_policy` in
-  `native/src/linux/gtk_backend.cpp` sets `NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME` without looking at
-  the frame, where the Cocoa backend reads `targetFrame.isMainFrame` and WebView2 raises
-  `FrameNavigationStarting` for the frames. WebKitGTK asks about the navigations of
-  subframes through the same signal, so `NeoNavigationRequest.IsMainFrame` is `true` for them, and
-  the policy of `NeoApp`, which keeps subframe links away from the system browser by that flag, does
-  not on Linux, where `AllowFrameOrigins` cannot allow a frame either. Read in the source on a Mac,
-  not run. To do: see what WebKitGTK 6.0 tells about the
-  frame of a `WebKitNavigationAction` and set the bit from it, or document the difference.
 - **Linux: the attachments of CodeAlta#326 were fixed by reading the code, and the runtimes predate
   the fix.** Three causes were found on 2026-11-05 on a Mac, for KDE Plasma 6.6 with GTK 4.22 and
   WebKitGTK 2.52: `run_file_chooser` in `native/src/linux/gtk_backend.cpp` completed a decision that

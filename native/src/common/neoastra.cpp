@@ -424,7 +424,7 @@ bool valid_shutdown_mode(neoastra_app_shutdown_mode_t value) noexcept {
 }
 
 bool valid_decision_action(neoastra_decision_action_t value) noexcept {
-    return value >= NEOASTRA_DECISION_DEFAULT && value <= NEOASTRA_DECISION_HANDLED_EXTERNAL;
+    return value >= NEOASTRA_DECISION_DEFAULT && value <= NEOASTRA_DECISION_ALLOW_SUBFRAME;
 }
 
 bool check_ui(const neoastra_app_t* app) noexcept {
@@ -648,6 +648,7 @@ void neo_emit_view(neoastra_view_t* view, neoastra_event_type_t type, uint64_t o
     neo_retain_guard owner(view);
     neo_retain_guard decision_owner(decision);
     if (!owner || view->ui_destroyed.load(std::memory_order_acquire) || (decision && !decision_owner)) return;
+    if (decision && type == NEOASTRA_EVENT_NAVIGATION_REQUESTED) decision->navigation_flags = value;
     try {
         neoastra_event_t event{};
         event_strings strings;
@@ -1183,6 +1184,7 @@ neoastra_result_t NEOASTRA_CALL neoastra_decision_complete(neoastra_decision_t* 
     if(initial_state!=neo_decision_state::pending&&initial_state!=neo_decision_state::deferred) return neo_fail(error, NEOASTRA_ERROR_INVALID_STATE, "decision is already complete");
     if(value->completion_thread!=std::thread::id{}&&value->completion_thread!=std::this_thread::get_id()) return neo_fail(error, NEOASTRA_ERROR_WRONG_THREAD, "decision completion must run on the UI thread");
     if (!neo_valid_utf8(response->text) || !neo_valid_utf8(response->secondary_text) || (response->path_count && !response->paths)) return neo_fail(error, NEOASTRA_ERROR_INVALID_ARGUMENT, "decision response contains invalid strings");
+    if (response->action == NEOASTRA_DECISION_ALLOW_SUBFRAME && value->kind != NEOASTRA_DECISION_NAVIGATION) return neo_fail(error, NEOASTRA_ERROR_INVALID_ARGUMENT, "only a navigation request is allowed in a subframe");
     if (response->target_view && (value->kind != NEOASTRA_DECISION_NEW_WINDOW || !value->owner || response->target_view->environment != value->owner->environment || response->target_view->profile != value->owner->profile)) return neo_fail(error, NEOASTRA_ERROR_INVALID_ARGUMENT, "popup target is not opener-compatible");
     for (uint32_t index=0; index<response->path_count; ++index) if (!neo_valid_utf8(response->paths[index])) return neo_fail(error, NEOASTRA_ERROR_INVALID_ARGUMENT, "decision response contains invalid paths");
     if (value->expire()) return neo_fail(error, NEOASTRA_ERROR_TIMED_OUT, "decision expired");
@@ -1195,7 +1197,10 @@ neoastra_result_t NEOASTRA_CALL neoastra_decision_complete(neoastra_decision_t* 
             const bool external=response->action==NEOASTRA_DECISION_OPEN_EXTERNAL&&(value->kind==NEOASTRA_DECISION_NAVIGATION||value->kind==NEOASTRA_DECISION_NEW_WINDOW);
             auto* view=external?value->owner:nullptr;
             if(view&&!view->retain())view=nullptr;
-            value->resolve(*response);
+            // A backend that told the frame of the navigation gets ALLOW or CANCEL; one that could not settles ALLOW_SUBFRAME itself.
+            neoastra_decision_response_t settled=*response;
+            if(settled.action==NEOASTRA_DECISION_ALLOW_SUBFRAME&&!(value->navigation_flags&NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN))settled.action=(value->navigation_flags&NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME)?NEOASTRA_DECISION_CANCEL:NEOASTRA_DECISION_ALLOW;
+            value->resolve(settled);
             if(external)open_external(view,value->external_uri);
             if(view)view->release();
             if(was_deferred)value->release();

@@ -245,7 +245,10 @@ public enum NeoNavigationKind
 
 /// <summary>Describes a navigation policy request.</summary>
 /// <param name="Uri">The target URI.</param>
-/// <param name="IsMainFrame">Whether the request targets the main frame.</param>
+/// <param name="IsMainFrame">
+/// Whether the request targets the main frame. It is <see langword="true"/> for every request where
+/// <see cref="IsMainFrameKnown"/> is <see langword="false"/>.
+/// </param>
 /// <param name="IsUserInitiated">
 /// Whether the browser engine attributes the request to an action of the user. A redirect is not user-initiated where
 /// the engine tells it apart. What the engines tell differs, see the remarks.
@@ -299,6 +302,15 @@ public sealed record NeoNavigationRequest(Uri Uri, bool IsMainFrame = true, bool
     /// <see langword="false"/> refuses a <see cref="NeoNavigationKind.BackForward"/> request itself and does not raise it.
     /// </remarks>
     public NeoNavigationKind Kind { get; init; }
+
+    /// <summary>Gets whether the engine told the frame of the request, so that <see cref="IsMainFrame"/> is what it told.</summary>
+    /// <remarks>
+    /// WebKitGTK does not tell the frame when it asks about a navigation, only when the response arrives: on Linux the
+    /// value is <see langword="false"/> and <see cref="IsMainFrame"/> is <see langword="true"/> for every request.
+    /// Answer <see cref="NeoNavigationDecision.AllowSubframe"/> for an address that only a subframe may load. A native
+    /// library from before this value reports <see langword="true"/> on Linux as well.
+    /// </remarks>
+    public bool IsMainFrameKnown { get; init; } = true;
 }
 
 /// <summary>Describes the action to take for a navigation request.</summary>
@@ -317,6 +329,23 @@ public readonly record struct NeoNavigationDecision(NeoDecisionAction Action)
     /// credentials. <see cref="NeoAstra.ExternalOpenCompleted"/> tells what became of it.
     /// </remarks>
     public static NeoNavigationDecision OpenExternal => new(NeoDecisionAction.OpenExternal);
+    /// <summary>Allow the navigation in a subframe, and cancel it in the main frame.</summary>
+    /// <remarks>
+    /// <para>
+    /// Where the engine told the frame, this is <see cref="Allow"/> for a subframe and <see cref="Cancel"/> for the main
+    /// frame. Use it where <see cref="NeoNavigationRequest.IsMainFrameKnown"/> is <see langword="false"/>, on Linux:
+    /// WebKitGTK then sends the request, and the view refuses the response when it turns out to be the document of the
+    /// main frame. The address is requested in both cases, so the server sees a request that a canceled navigation
+    /// would not have sent.
+    /// </para>
+    /// <para>
+    /// On Linux the view remembers the origin of the address for as long as it lives, and refuses every later response
+    /// of that origin as the document of its main frame, also for a navigation that the host then allows. It shows no
+    /// error page for a request of that origin that failed. An address without an origin, such as a <c>data:</c>
+    /// address, is canceled, as is the address of more than 256 such origins in one view.
+    /// </para>
+    /// </remarks>
+    public static NeoNavigationDecision AllowSubframe => new(NeoDecisionAction.AllowSubframe);
 }
 
 /// <summary>Describes a permission request.</summary>
@@ -640,6 +669,11 @@ public enum NeoDecisionAction
     Download,
     /// <summary>The host handled the request outside the browser.</summary>
     HandledExternal,
+    /// <summary>
+    /// Allow a navigation request in a subframe and cancel it in the main frame, see
+    /// <see cref="NeoNavigationDecision.AllowSubframe"/>. It answers no other request: there it cancels.
+    /// </summary>
+    AllowSubframe,
 }
 
 /// <summary>Provides data when a navigation finishes.</summary>

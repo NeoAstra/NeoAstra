@@ -480,6 +480,47 @@ void test_decision_state() {
     assert(default_capture.action == NEOASTRA_DECISION_DEFAULT);
 }
 
+// ALLOW_SUBFRAME answers a navigation request only. The common layer settles it where the backend told the frame, and hands
+// it to the backend where the frame is unknown.
+void test_decision_allows_a_navigation_in_a_subframe_only() {
+    neoastra_decision_response_t response{};
+    response.size = sizeof(response);
+    response.version = 1;
+    response.action = NEOASTRA_DECISION_ALLOW_SUBFRAME;
+    struct { uint64_t flags; neoastra_decision_action_t settled; } const cases[]{
+        {0, NEOASTRA_DECISION_ALLOW},
+        {NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED | NEOASTRA_NAVIGATION_REQUEST_KIND_NEW_DOCUMENT, NEOASTRA_DECISION_ALLOW},
+        {NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME, NEOASTRA_DECISION_CANCEL},
+        {NEOASTRA_NAVIGATION_REQUEST_MAIN_FRAME | NEOASTRA_NAVIGATION_REQUEST_FRAME_UNKNOWN, NEOASTRA_DECISION_ALLOW_SUBFRAME},
+    };
+    for (const auto& item : cases) {
+        neoastra_decision decision;
+        captured_decision captured;
+        decision.kind = NEOASTRA_DECISION_NAVIGATION;
+        decision.default_action = NEOASTRA_DECISION_ALLOW;
+        decision.navigation_flags = item.flags;
+        decision.completion = capture_decision;
+        decision.completion_context = &captured;
+        assert(neoastra_decision_complete(&decision, &response, nullptr) == NEOASTRA_OK);
+        assert(captured.action == item.settled && decision.resolved_action.load() == item.settled);
+    }
+    // A navigation request that no event reported is one of the main frame.
+    neoastra_decision unreported;
+    captured_decision captured;
+    unreported.kind = NEOASTRA_DECISION_NAVIGATION;
+    unreported.completion = capture_decision;
+    unreported.completion_context = &captured;
+    assert(neoastra_decision_complete(&unreported, &response, nullptr) == NEOASTRA_OK);
+    assert(captured.action == NEOASTRA_DECISION_CANCEL);
+    // No other request has a frame to allow.
+    for (const auto kind : {NEOASTRA_DECISION_NEW_WINDOW, NEOASTRA_DECISION_PERMISSION, NEOASTRA_DECISION_DOWNLOAD_REQUEST}) {
+        neoastra_decision other;
+        other.kind = kind;
+        assert(neoastra_decision_complete(&other, &response, nullptr) == NEOASTRA_ERROR_INVALID_ARGUMENT);
+        assert(other.state.load() == neo_decision_state::pending);
+    }
+}
+
 void test_decision_timeout() {
     neoastra_decision decision;
     decision.deadline = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
@@ -1069,6 +1110,7 @@ int main() {
 #endif
     test_operation_terminal_state();
     test_decision_state();
+    test_decision_allows_a_navigation_in_a_subframe_only();
     test_decision_timeout();
     test_app_teardown_detaches_retained_decision();
     test_wrong_thread_decision_races_app_teardown();

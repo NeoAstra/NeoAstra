@@ -51,6 +51,22 @@ public sealed class AssetHostTests
         finally { Directory.Delete(link); }
     }
 
+    [TestMethod]
+    public void ManifestHost_AddsThePolicyOfItsHostToThePolicyOfTheManifest()
+    {
+        using var fixture = new AssetFixture();
+        var provider = new NeoManifestResourceProvider(fixture.Root, fixture.Manifest, "frame-src 'self' https://example.com");
+        // Two policies in one header: the browser applies each of them.
+        const string both = AssetFixture.Csp + ", frame-src 'self' https://example.com";
+        Assert.AreEqual(both, provider.GetResponse(fixture.Request("/index.html", "GET", "text/html"))!.Headers["Content-Security-Policy"]);
+        Assert.AreEqual(both, provider.GetResponse(fixture.Request("/index.html", "HEAD", "text/html"))!.Headers["Content-Security-Policy"]);
+        Assert.AreEqual(both, provider.GetResponse(fixture.Request("/assets/app.01234567.js", "GET", "*/*"))!.Headers["Content-Security-Policy"]);
+        Assert.AreEqual(AssetFixture.Csp, new NeoManifestResourceProvider(fixture.Root, fixture.Manifest, null).GetResponse(fixture.Request("/index.html", "GET", "text/html"))!.Headers["Content-Security-Policy"]);
+        // The added policy is one directive: it cannot end the policy of the manifest or start a third one.
+        foreach (var invalid in new[] { "", "frame-src 'self', script-src *", "frame-src 'self'; script-src *", "frame-src 'self'\r\nX-Other: 1", new string('a', NeoManifestResourceProvider.MaximumAddedContentSecurityPolicyLength + 1) })
+            Assert.ThrowsExactly<ArgumentException>(() => new NeoManifestResourceProvider(fixture.Root, fixture.Manifest, invalid));
+    }
+
     private sealed class AssetFixture : IDisposable
     {
         internal const string Csp = "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'";

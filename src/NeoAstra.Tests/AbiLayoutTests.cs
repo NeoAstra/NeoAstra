@@ -74,7 +74,7 @@ public sealed class AbiLayoutTests
         AssertEnum<uint, NativeMethods.neoastra_window_close_reason>(0, 5);
         AssertEnum<uint, NativeMethods.neoastra_option_state>(0, 2);
         AssertEnum<uint, NativeMethods.neoastra_script_injection_time>(0, 1);
-        AssertEnum<uint, NativeMethods.neoastra_decision_action>(0, 6);
+        AssertEnum<uint, NativeMethods.neoastra_decision_action>(0, 7);
         AssertEnum<uint, NativeMethods.neoastra_decision_kind>(0, 12);
         AssertEnum<uint, NativeMethods.neoastra_script_dialog_kind>(0, 3);
         AssertEnum<uint, NativeMethods.neoastra_external_open_status>(0, 2);
