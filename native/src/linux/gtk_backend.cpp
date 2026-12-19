@@ -971,8 +971,9 @@ bool neo_platform_environment_create_async(neoastra_environment_t* environment,c
 // WebKitGTK keeps everything of a root under it, so the root goes with everything in it. A root is refused, before anything is
 // deleted, when it is the root of a file system, a file or another non-directory, when it overlaps a live environment's root or
 // a deletion in progress, when it contains the home directory or overlaps the default WebKitGTK store, or when it cannot be
-// resolved or inspected. The directory is deleted on a worker thread and the callback is called on the UI thread, once. The
-// operation is borrowed: it is not completed or released here.
+// resolved or inspected. The directory is deleted on a worker thread, which starts again for at most ten seconds while the
+// network process of WebKitGTK still changes it, and the callback is called on the UI thread, once. The operation is borrowed:
+// it is not completed or released here.
 neoastra_result_t neo_platform_delete_user_data_root(neoastra_app_t*,const std::string& root,neo_platform_created_callback_t callback,void* context,neoastra_operation_t* operation, std::function<void()>& release_root,neoastra_error_t** error) noexcept {
     try{
         std::error_code failure;
@@ -995,7 +996,8 @@ neoastra_result_t neo_platform_delete_user_data_root(neoastra_app_t*,const std::
             neoastra_error_t* error{};
             try {
                 std::error_code failure;
-                if(operation->state.load(std::memory_order_acquire)==neo_operation_state::pending)std::filesystem::remove_all(path,failure);
+                const auto pending=[operation]{return operation->state.load(std::memory_order_acquire)==neo_operation_state::pending;};
+                if(pending())failure=remove_user_data_root(path,std::chrono::seconds(10),pending);
                 if(failure)error=make_error(NEOASTRA_ERROR_NATIVE_FAILURE,"Could not remove the user-data root",failure.value());
             } catch(...) { error=make_error(NEOASTRA_ERROR_NATIVE_FAILURE,"Could not remove the user-data root"); }
             callback(context,error);

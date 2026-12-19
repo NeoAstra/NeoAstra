@@ -50,7 +50,7 @@ assuming that every browser engine supports every portable event.
 | Messages of a page that wait for the host | No limit met with 100,000 | The page ends at 50,000 | No limit met with 100,000 |
 | Mutable per-window task-switcher membership | Available | Not exposed; Dock membership is application-scoped | Available as a window-manager hint |
 | Separate browser data for each `UserDataRoot` | Available; the root is the WebView2 user-data folder | Available from macOS 14; WebKit keeps the data in its own container | Available; the root holds the WebKitGTK data and cache directories |
-| Deleting the data of a root (`NeoApplication.DeleteUserDataRootAsync`) | Available; deletes the folder once no process uses it, waiting at most 30 seconds | Available from macOS 14; removes the WebKit store of the root | Available; deletes the root directory |
+| Deleting the data of a root (`NeoApplication.DeleteUserDataRootAsync`) | Available; deletes the folder once no process uses it, waiting at most 30 seconds | Available from macOS 14; removes the WebKit store of the root | Available; deletes the root directory, starting again for at most 10 seconds while WebKitGTK still writes to it |
 | Private environment (`IsPrivate`) | Available; every view is InPrivate, and the in-memory data is shared across the user-data folder | Available; one in-memory store for each environment | Available; one in-memory session for each environment |
 
 WebKit callback contracts require a popup request on macOS and Linux to be decided synchronously. A
@@ -419,7 +419,10 @@ Deletion also refuses a directory that contains, or sits inside, an active root.
   store of the root would otherwise find them again in the same run. WebKit lets the store go a moment
   later, and the removal is retried for up to five seconds. The root directory itself is not touched.
 - **Linux.** The root must be a directory. Deletion refuses the home directory, its ancestors, and
-  paths overlapping the default WebKitGTK data or cache.
+  paths overlapping the default WebKitGTK data or cache. The network process of WebKitGTK lets go of
+  a root a moment after its last environment is released, and can still write a file there. A
+  removal that such a write interrupts starts again, for up to ten seconds. Another failure, such
+  as a missing permission, is reported at once.
 - **Earlier macOS and iOS, and Android.** Roots have no store of their own, and the call throws
   `NotSupportedException`. An application that deletes the data of a part that goes away cannot
   then offer that part a store of its own that keeps sign-ins.

@@ -9,13 +9,16 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -1026,6 +1029,48 @@ void test_root_path_rules(const std::filesystem::path& base) {
     assert(!failure && trailing && *trailing == base / "sub");
 }
 
+// The network process of WebKitGTK still writes under a root for a moment after its last environment is released. The removal
+// of a root that is written to starts again until the writing stops, and a failure that waiting cannot mend is reported at once.
+void test_root_removal_outlasts_a_writer(const std::filesystem::path& base) {
+    using namespace std::chrono;
+    const auto root = base / "written";
+    std::filesystem::create_directories(root / "data");
+    std::atomic<bool> stop{false};
+    std::atomic<int> written{0};
+    // The writer never creates a directory, so its writing ends with the directory at the latest.
+    std::thread writer([&] {
+        for (int index = 0; !stop.load(); ++index) {
+            auto* file = std::fopen((root / "data" / std::to_string(index)).c_str(), "w");
+            if (!file) break;
+            std::fclose(file);
+            written.fetch_add(1);
+        }
+    });
+    while (written.load() < 64) std::this_thread::yield();
+    std::thread stopper([&] { std::this_thread::sleep_for(milliseconds(300)); stop.store(true); });
+    const auto failure = remove_user_data_root(root, seconds(30), [] { return true; });
+    stopper.join();
+    writer.join();
+    assert(!failure && !std::filesystem::exists(root));
+
+    // A removal is not started again once its caller gave up: a root that is not there needs one, and reports nothing.
+    assert(!remove_user_data_root(base / "never-written", seconds(30), [] { return false; }));
+
+    // A directory that may not be changed is no interruption. Root may change every directory, so there is nothing to see then.
+    if (geteuid() != 0) {
+        const auto locked = base / "locked";
+        std::filesystem::create_directories(locked / "kept");
+        assert(g_file_set_contents((locked / "kept" / "file").c_str(), "keep", 4, nullptr));
+        std::filesystem::permissions(locked / "kept", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+        const auto started = steady_clock::now();
+        assert(remove_user_data_root(locked, seconds(30), [] { return true; }));
+        assert(steady_clock::now() - started < seconds(10));
+        assert(std::filesystem::exists(locked / "kept" / "file"));
+        std::filesystem::permissions(locked / "kept", std::filesystem::perms::owner_all);
+        assert(!remove_user_data_root(locked, seconds(30), [] { return true; }));
+    }
+}
+
 // Environments on different user-data roots must not share cookies, local storage, or any other website data.
 void test_user_data_roots(neoastra_app_t* app, const std::filesystem::path& base) {
     const std::string first_root = base / "a";
@@ -1372,6 +1417,7 @@ int main() {
     test_renderer_is_gl_on_wayland_with_the_nvidia_driver();
     test_permission_kinds_follow_the_request_type();
     test_root_path_rules(base);
+    test_root_removal_outlasts_a_writer(base);
     test_opened_applications_do_not_get_the_renderer_of_neoastra();
     // A copy: the attach may set the variable, which can free the value read before.
     auto* renderer_before = g_strdup(g_getenv("GSK_RENDERER"));

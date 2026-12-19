@@ -298,7 +298,9 @@ public sealed class NeoApplication : IAsyncDisposable
     /// Release all environments using the store first, along with their profiles and views. A store in use is refused
     /// before anything is removed, and a new environment cannot start using the store during deletion. On Windows,
     /// WebView2 can hold files open briefly after its last view closes. If Windows refuses to move the directory aside,
-    /// deletion retries sharing and access errors for up to 30 seconds. Cancellation does not roll back deleted data.
+    /// deletion retries sharing and access errors for up to 30 seconds. On Linux, the network process of WebKitGTK can
+    /// still write under the directory briefly. A removal that such a write interrupts starts again for up to 10 seconds.
+    /// Cancellation does not roll back deleted data.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="userDataRoot"/> is empty, white space, contains a null character, or names a file-system root or a protected system or user directory.</exception>
