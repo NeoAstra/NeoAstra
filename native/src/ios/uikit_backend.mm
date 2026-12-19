@@ -602,13 +602,15 @@ void stop_webkit_keyboard_avoidance(WKWebView* webview) {
     if (!owner) { completionHandler(nil); return; }
     request_dialog(view, NEOASTRA_SCRIPT_DIALOG_PROMPT, prompt, defaultText, frame, NEOASTRA_DECISION_CANCEL, ^(BOOL accepted, NSString* value) { completionHandler(accepted ? (value ? value : @"") : nil); });
 }
-- (void)webView:(WKWebView*)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin*)origin initiatedByFrame:(WKFrameInfo*)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision))handler {
+- (void)webView:(WKWebView*)webView requestMediaCapturePermissionForOrigin:(WKSecurityOrigin*)topOrigin initiatedByFrame:(WKFrameInfo*)frame type:(WKMediaCaptureType)type decisionHandler:(void (^)(WKPermissionDecision))handler {
     (void)webView;
-    (void)frame;
+    (void)topOrigin;
     auto* view = self.nativeView;
     // The view stays alive until the callback returns, also when a handler of its event disposes it.
     neo_retain_guard owner(view);
-    if (!owner) { handler(WKPermissionDecisionDeny); return; }
+    // WebKit passes the top document's origin even when an embedded document asks for capture.
+    WKSecurityOrigin* origin = frame.securityOrigin;
+    if (!owner || !origin.protocol.length || !origin.host.length) { handler(WKPermissionDecisionDeny); return; }
     NSString* raw = origin.port ? [NSString stringWithFormat:@"%@://%@:%ld", origin.protocol, origin.host, (long)origin.port] : [NSString stringWithFormat:@"%@://%@", origin.protocol, origin.host];
     std::string uri = utf8(raw);
     const bool both = type == WKMediaCaptureTypeCameraAndMicrophone;

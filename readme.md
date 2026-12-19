@@ -21,7 +21,7 @@ It bundles no browser engine, connects .NET and JavaScript with typed RPC, and i
 - **Native integration**: windows, menus, dialogs, clipboard, notifications (also scheduled), safe storage, and haptics on phones, with plugins for location, push messages, passkeys, and in-app purchases on iOS and Android. Android passkeys require Android 9 (API 28) or later and an available Credential Manager provider.
 - **Capability-based security**: the page reaches only the commands that a capability document grants it, with scopes and per-platform selectors.
 - **Chromeless desktop windows**: web-rendered title bars that keep the native frame, snapping, and window controls.
-- **Controlled local assets** without a localhost server, with explicit security boundaries.
+- **Controlled local assets** without a localhost server, with explicit security boundaries. See [embedding HTTPS pages](doc/capabilities-and-security.md#embedding-https-pages) for iframe policy and platform limits.
 - **Development tooling**: project templates for desktop (vanilla, React, Vue) and mobile, frontend builds, and `dotnet neoastra dev` against the development server on the desktop, the iOS simulator, or an Android device.
 - **Browser automation**: the snapshot, input, navigation, and debugging tools of Chrome DevTools MCP for every platform browser, ready to expose through an MCP server.
 - **.NET 10 and NativeAOT-friendly** design with source-generated interop and serialization; iOS and Android applications build with the .NET 11 SDK.

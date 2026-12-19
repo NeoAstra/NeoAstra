@@ -322,9 +322,9 @@ public readonly record struct NeoNavigationDecision(NeoDecisionAction Action)
 /// <summary>Describes a permission request.</summary>
 /// <param name="Kind">The portable permission kind.</param>
 /// <param name="Origin">
-/// The origin that asks, or <see langword="null"/> where the backend does not tell it. WebView2 gives the origin of the
-/// document that asks. WKWebView and WebKitGTK give the origin of the top document of the view for a microphone or a camera,
-/// and WebKitGTK also for the screen, also when a frame of another origin asks; WebKitGTK gives no origin for the other kinds.
+/// The origin that asks, or <see langword="null"/> where the backend does not tell it. WebView2, WKWebView and Android
+/// report the requesting document. WebKitGTK gives the origin of the top document for a microphone, camera or screen,
+/// even when a frame of another origin asks; it gives no origin for the other kinds.
 /// </param>
 /// <param name="IsUserInitiated">
 /// Whether an action of the user started the request. Only WebView2 tells it: the value is <see langword="false"/> on

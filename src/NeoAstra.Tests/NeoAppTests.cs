@@ -190,6 +190,43 @@ public sealed class NeoAppTests
     }
 
     [TestMethod]
+    public void FrameOriginsUseExactHostsAndEffectivePorts()
+    {
+        var builder = CreateBuilder(ApplicationPermission())
+            .AllowFrameOrigins("HTTPS://ExAmPle.com:443/", "https://bücher.test", "https://[::1]:8443")
+            .OpenAnyWebLinkInSystemBrowser();
+        var app = new Uri("app://neoastra");
+        NeoDecisionAction Frame(string url) => builder.DecideNavigation(new Uri(url), false, true, app);
+
+        Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://example.com/embed"));
+        Assert.AreEqual(NeoDecisionAction.Allow, Frame($"https://example.com/embed?state={new string('a', 8192)}"), "Only the origin of a frame document is matched.");
+        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://user@example.com/embed"));
+        Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://xn--bcher-kva.test:443/"));
+        Assert.AreEqual(NeoDecisionAction.Allow, Frame("https://[0:0:0:0:0:0:0:1]:8443/embed"));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://[::1]/"));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://example.com./"));
+        Assert.AreEqual(NeoDecisionAction.Cancel, Frame("https://elsewhere.test/"));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNavigation(new Uri("https://a\uFF0F.test/"), false, false, new Uri("https://127.0.0.1:5173")));
+        Assert.AreEqual(NeoDecisionAction.OpenExternal, builder.DecideNavigation(new Uri("https://example.com"), true, true, app));
+        Assert.AreEqual(NeoDecisionAction.Cancel, builder.DecideNewWindow(new Uri("https://example.com"), false));
+    }
+
+    [TestMethod]
+    public void FrameOriginsRejectAmbiguousOrDuplicateEntries()
+    {
+        var builder = CreateBuilder(ApplicationPermission());
+        Assert.ThrowsExactly<ArgumentNullException>(() => builder.AllowFrameOrigins(null!));
+        Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins("https://example.com", null!));
+        foreach (var invalid in new[] { "", " ", " https://example.com", "https://example.com ", "https://*.example.com",
+            "https://@example.com", "https://example.com:0", "https://example.com:", "https://example.com/../",
+            "https://example.com//", "https://example.com?x", "https://example.com#fragment", "https://a\uFF0F.test" })
+            Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins(invalid), invalid);
+        Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins("https://bücher.test/", "https://xn--bcher-kva.test:443"));
+        Assert.ThrowsExactly<ArgumentException>(() => builder.AllowFrameOrigins(Enumerable.Range(0, 129).Select(i => $"https://h{i}.test").ToArray()));
+        builder.AllowFrameOrigins("https://example.com");
+    }
+
+    [TestMethod]
     public void ConventionalAppOpensOnlyConfiguredUserInitiatedExternalOrigins()
     {
         var builder = CreateBuilder(ApplicationPermission())
@@ -279,7 +316,8 @@ public sealed class NeoAppTests
         var none = CreateBuilder(ApplicationPermission());
         Assert.AreEqual(NeoDecisionAction.Deny, await DecideAsync(none, NeoPermissionKind.Microphone, page));
 
-        var builder = CreateBuilder(ApplicationPermission()).AllowPermissions(NeoPermissionKind.Microphone, NeoPermissionKind.Camera);
+        var builder = CreateBuilder(ApplicationPermission()).AllowFrameOrigins("https://example.com")
+            .AllowPermissions(NeoPermissionKind.Microphone, NeoPermissionKind.Camera);
         Assert.AreEqual(NeoDecisionAction.Allow, await DecideAsync(builder, NeoPermissionKind.Microphone, page));
         Assert.AreEqual(NeoDecisionAction.Allow, await DecideAsync(builder, NeoPermissionKind.Camera, origin));
         Assert.IsFalse((await builder.DecidePermissionAsync(new NeoPermissionRequest(NeoPermissionKind.Microphone, page), origin)).Persist, "Nothing is kept in the profile.");

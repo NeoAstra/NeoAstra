@@ -137,6 +137,35 @@ public sealed class NavigationRequestTests
     }
 
     [TestMethod]
+    public async Task ASubframeRedirectIsCheckedAgainBeforeLoadingItsTarget()
+    {
+        using var server = new LoopbackServer();
+        using var target = new LoopbackServer();
+        server.RedirectTarget = $"{target.Origin}/refused";
+        var pages = new Dictionary<string, string> { ["host.html"] = $"<!doctype html><iframe src='{server.Origin}/redirect'></iframe>" };
+        await LiveBrowser.RunAsync(pages, async session =>
+        {
+            var requests = new ConcurrentQueue<NeoNavigationRequest>();
+            session.View.NavigationRequested = request =>
+            {
+                if (request.Uri.Scheme == "app") return ValueTask.FromResult(NeoNavigationDecision.Allow);
+                requests.Enqueue(request);
+                return ValueTask.FromResult(request.Uri.GetLeftPart(UriPartial.Authority) == server.Origin ? NeoNavigationDecision.Allow : NeoNavigationDecision.Cancel);
+            };
+            await session.NavigateAsync("host.html");
+            var initial = await WaitForRequestAsync(requests, session.CancellationToken);
+            Assert.IsFalse(initial.IsMainFrame);
+            Assert.AreEqual("/redirect", initial.Uri.AbsolutePath);
+            var redirect = await WaitForRequestAsync(requests, session.CancellationToken);
+            Assert.IsFalse(redirect.IsMainFrame);
+            Assert.IsFalse(redirect.IsUserInitiated);
+            Assert.AreEqual(new Uri(server.RedirectTarget), redirect.Uri);
+            CollectionAssert.AreEqual(new[] { "GET /redirect" }, server.Requests.ToArray());
+            Assert.IsEmpty(target.Requests);
+        });
+    }
+
+    [TestMethod]
     public async Task AScriptThatActsOnItsOwnIsNotUserInitiated()
     {
         const string page = """
@@ -226,6 +255,7 @@ public sealed class NavigationRequestTests
         }
 
         internal string Origin { get; }
+        internal string RedirectTarget { get; set; } = "/refused?by=redirect";
 
         /// <summary>Gets the method and the path of each request, in the order of their arrival.</summary>
         internal ConcurrentQueue<string> Requests { get; } = new();
@@ -275,7 +305,7 @@ public sealed class NavigationRequestTests
 
                 const string body = "<!doctype html><title>Served</title><p>Served</p>";
                 var response = path == "/redirect"
-                    ? "HTTP/1.1 302 Found\r\nLocation: /refused?by=redirect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ? $"HTTP/1.1 302 Found\r\nLocation: {RedirectTarget}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     : $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n{body}";
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(response), _stopping.Token).ConfigureAwait(false);
             }
