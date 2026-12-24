@@ -28,6 +28,8 @@ SUPPORTED_RIDS = {
     "android-arm64": "libneoastra_native.so",
     "android-x64": "libneoastra_native.so",
 }
+# The oldest macOS each library loads on: the deployment targets of CMakePresets.json, which doc/platform-support.md names.
+MACOS_MINIMUM_VERSIONS = {"osx-x64": "15.0", "osx-arm64": "26.0"}
 HEADER = ROOT / "native" / "include" / "neoastra.h"
 VERSION_HEADER = ROOT / "native" / "include" / "neoastra_version.h"
 FROZEN_EXPORTS = ROOT / "native" / "tests" / "abi_1_7_exports.inc"
@@ -130,6 +132,18 @@ def inspect_binary_exports(rid: str, binary: Path) -> tuple[set[str], str]:
     return exports, tool
 
 
+def verify_macos_minimum_version(rid: str, binary: Path) -> None:
+    """Refuse a library that needs another macOS than the documented one, as one built without a deployment target does."""
+    expected = MACOS_MINIMUM_VERSIONS[rid]
+    output = run_capture([find_tool("vtool"), "-show-build", str(binary)])
+    versions = set(re.findall(r"^\s*minos\s+(\S+)\s*$", output, re.MULTILINE))
+    if versions != {expected}:
+        raise RuntimeError(
+            f"RID {rid} requires the minimum macOS version {expected}, "
+            f"found {', '.join(sorted(versions)) or 'none'} in {binary}"
+        )
+
+
 def copy_windows_symbols(binary: Path, symbols_directory: Path) -> None:
     pdb = binary.with_suffix(".pdb")
     require_file(pdb, "Windows linker PDB")
@@ -204,6 +218,8 @@ def prepare_native(rid: str, binary: Path, runtime_binary: Path, output_director
     require_file(HEADER, "public ABI header")
     require_file(VERSION_HEADER, "public ABI version header")
     require_file(FROZEN_EXPORTS, "frozen ABI export fixture")
+    if rid in MACOS_MINIMUM_VERSIONS:
+        verify_macos_minimum_version(rid, binary)
 
     output_directory.parent.mkdir(parents=True, exist_ok=True)
     temporary_directory = Path(tempfile.mkdtemp(prefix=f".{output_directory.name}-", dir=output_directory.parent))

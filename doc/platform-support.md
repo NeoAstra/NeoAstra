@@ -65,9 +65,8 @@ and the [mobile samples](../samples/mobile/readme.md).
 ### macOS
 
 - Nothing to install: WKWebView is part of the system.
-- A native library loads on the system it was built for and on later ones. The libraries of this
-  package are built on macOS 15 for x64 and on macOS 26 for ARM64, so an application on Apple silicon
-  needs macOS 26.
+- The native libraries of this package need macOS 15 on x64 and macOS 26 on ARM64, or later, so an
+  application on Apple silicon needs macOS 26.
 - Browser features depend on the WKWebView of the user's macOS release. Query
   `NeoEnvironment.GetCapability` before offering an optional feature.
 

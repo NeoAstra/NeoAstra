@@ -1,17 +1,27 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from eng import release_readiness
 
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "eng" / "release_readiness.py"
+
+
+def build_version(minimum: str, sdk: str = "27.3") -> str:
+    """What `vtool -show-build` writes for one architecture."""
+    return (
+        "Load command 10\n      cmd LC_BUILD_VERSION\n  cmdsize 32\n platform MACOS\n"
+        f"    minos {minimum}\n      sdk {sdk}\n   ntools 1\n     tool LD\n  version 1267.0\n"
+    )
 
 
 class ReleaseReadinessTests(unittest.TestCase):
@@ -117,6 +127,57 @@ class ReleaseReadinessTests(unittest.TestCase):
 
         self.assertEqual(1, result.returncode)
         self.assertIn("Required built native binary was not found", result.stderr)
+
+    def test_macos_library_must_have_the_documented_minimum_version(self) -> None:
+        def verify(rid: str, output: str) -> None:
+            with (
+                mock.patch.object(release_readiness, "find_tool", return_value="vtool"),
+                mock.patch.object(release_readiness, "run_capture", return_value=output),
+            ):
+                release_readiness.verify_macos_minimum_version(rid, Path("libneoastra_native.dylib"))
+
+        verify("osx-x64", build_version("15.0"))
+        verify("osx-arm64", build_version("26.0"))
+        for rid, output in (
+            ("osx-arm64", build_version("27.0")),
+            ("osx-arm64", build_version("15.0")),
+            ("osx-x64", build_version("26.0")),
+            # Every architecture of a universal library counts.
+            ("osx-arm64", build_version("26.0") + build_version("27.0")),
+            # The version of the SDK is not the minimum.
+            ("osx-arm64", build_version("27.0", sdk="26.0")),
+            ("osx-arm64", ""),
+        ):
+            with self.subTest(rid=rid, output=output), self.assertRaisesRegex(RuntimeError, "minimum macOS version"):
+                verify(rid, output)
+
+    def test_macos_presets_and_documentation_name_the_same_minimum_versions(self) -> None:
+        presets = {
+            preset["name"]: preset
+            for preset in json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))["configurePresets"]
+        }
+
+        def deployment_target(name: str) -> str | None:
+            preset = presets[name]
+            target = preset.get("cacheVariables", {}).get("CMAKE_OSX_DEPLOYMENT_TARGET")
+            return target or (deployment_target(preset["inherits"]) if "inherits" in preset else None)
+
+        support = (ROOT / "doc" / "platform-support.md").read_text(encoding="utf-8")
+        for rid, architecture in (("osx-x64", "x64"), ("osx-arm64", "arm64")):
+            minimum = release_readiness.MACOS_MINIMUM_VERSIONS[rid]
+            for configuration in ("debug", "release"):
+                with self.subTest(rid=rid, configuration=configuration):
+                    self.assertEqual(minimum, deployment_target(f"macos-{architecture}-{configuration}"))
+            with self.subTest(rid=rid, document="platform-support.md"):
+                self.assertRegex(support, rf"(?m)^\| macOS {minimum.removesuffix('.0')} or later \| \w+ / `{rid}` \|")
+
+    @unittest.skipUnless(sys.platform == "darwin", "vtool comes with the developer tools of macOS")
+    def test_shipped_macos_libraries_have_the_documented_minimum_version(self) -> None:
+        for rid in release_readiness.MACOS_MINIMUM_VERSIONS:
+            with self.subTest(rid=rid):
+                release_readiness.verify_macos_minimum_version(
+                    rid, ROOT / "src" / "NeoAstra.Core" / "runtimes" / rid / "native" / release_readiness.SUPPORTED_RIDS[rid]
+                )
 
     @unittest.skipIf(sys.platform == "win32", "Creating symlinks is not generally permitted on Windows")
     def test_absolute_path_preserves_symlink_name(self) -> None:

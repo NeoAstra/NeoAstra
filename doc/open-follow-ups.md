@@ -349,13 +349,7 @@ checks that have not been run. Remove an entry when it is done. What an applicat
   indirect `eval`, and `new Function` all failed with an `EvalError` on WKWebView. To decide: whether
   NeoAstra exposes that call as an operation of its own, with a function body and arguments, in the
   native ABI and the managed API, or leaves asynchronous results to messaging. It needs a native
-  rebuild of every runtime, and on macOS it depends on the minimum supported version, which is not
-  frozen. Until then the conformance scenario "Promise results" cannot pass.
-- **macOS: a runtime takes its minimum system version from the machine that builds it.** The six
-  runtimes under `src/NeoAstra.Core/runtimes` are the artifacts of one native workflow run. The
-  workflow builds `osx-x64` on macOS 15 and `osx-arm64` on macOS 26, and the libraries record those as
-  the oldest systems they load on: 15.0 for `osx-x64` and 26.0 for `osx-arm64`. To decide: the minimum
-  supported macOS version, which the build then has to be given as its deployment target.
+  rebuild of every runtime. Until then the conformance scenario "Promise results" cannot pass.
 - **Links that open outside the view: no test opens an address that does open.** On 2026-10-08 four
   changes went in: the view setting `NEOASTRA_VIEW_SETTING_TAB_FOCUSES_LINKS`, the bits of a
   navigation or new-window request (`NEOASTRA_NAVIGATION_REQUEST_USER_INITIATED`,
