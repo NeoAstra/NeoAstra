@@ -15,7 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # macOS on Intel: GitHub can lack ARM64 runners for hours, and a release waits for this job. The native workflow
+        # runs the native tests on ARM64.
+        os: [macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
