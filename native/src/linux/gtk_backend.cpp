@@ -851,17 +851,24 @@ void clear_finished(GObject* object,GAsyncResult* result,void* data){std::unique
 }
 
 namespace {
-// Whether GSK_RENDERER is the one NeoAstra chose, which the applications it opens addresses with do not get.
+// Whether GSK_RENDERER and WEBKIT_DISABLE_DMABUF_RENDERER are the ones NeoAstra chose, which the applications it opens
+// addresses with do not get.
 std::atomic<bool> gsk_renderer_set{};
-// GTK reads GSK_RENDERER when it creates the renderer of a window, so the display it has opened can decide it. g_setenv
-// is not safe while another thread reads the environment, as threads of .NET and of GLib already can, and glibc before
-// 2.41 can free the array that such a thread reads: the variable is set at most once, before the first window.
+std::atomic<bool> webkit_dmabuf_disabled{};
+// GTK reads GSK_RENDERER when it creates the renderer of a window, and WebKitGTK its variable for the first web view, so
+// the display GTK has opened can decide both. g_setenv is not safe while another thread reads the environment, as threads
+// of .NET and of GLib already can, and glibc before 2.41 can free the array that such a thread reads: each variable is
+// set at most once, before the first window.
 void choose_renderer(bool gtk_initialized_before) noexcept {
     auto* display=gdk_display_get_default();
     // Of the Wayland backend of GDK, which GTK may be built without.
     const auto wayland=g_type_from_name("GdkWaylandDisplay");
-    const neo_gtk_renderer_facts facts{g_getenv("GSK_RENDERER"),gtk_get_minor_version(),gtk_initialized_before,display&&wayland&&G_TYPE_CHECK_INSTANCE_TYPE(display,wayland),neo_nvidia_driver_loaded()};
+    const bool on_wayland=display&&wayland&&G_TYPE_CHECK_INSTANCE_TYPE(display,wayland);
+    const neo_gtk_renderer_facts facts{g_getenv("GSK_RENDERER"),gtk_get_minor_version(),gtk_initialized_before,on_wayland,neo_nvidia_driver_loaded()};
     if(const auto* renderer=neo_gtk_renderer_override(facts)){g_setenv("GSK_RENDERER",renderer,TRUE);gsk_renderer_set=true;}
+    // Read after the variable above is set, which can free a value read before.
+    const neo_webkit_dmabuf_facts dmabuf{g_getenv("WEBKIT_DISABLE_DMABUF_RENDERER"),on_wayland,g_getenv("XDG_CURRENT_DESKTOP"),webkit_get_major_version(),webkit_get_minor_version()};
+    if(neo_webkit_disable_dmabuf(dmabuf)){g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER","1",TRUE);webkit_dmabuf_disabled=true;}
 }
 void unwatch_monitors(gtk_app* state,neoastra_app_t* app) noexcept {for(auto* monitor:state->watched){g_signal_handlers_disconnect_by_data(monitor,app);g_object_unref(monitor);}state->watched.clear();}
 void watch_monitors(neoastra_app_t* app) noexcept;
@@ -1320,7 +1327,7 @@ neoastra_result_t neo_platform_view_set_setting(neoastra_view_t* view,neoastra_v
         default:return NEOASTRA_ERROR_INVALID_ARGUMENT;
     }
 }
-bool neo_platform_open_external(const std::string& uri,int64_t* native_code) noexcept {GError* error{};auto* context=neo_external_launch_context(gsk_renderer_set);const bool opened=g_app_info_launch_default_for_uri(uri.c_str(),context,&error);if(context)g_object_unref(context);if(error){*native_code=error->code;g_error_free(error);}return opened;}
+bool neo_platform_open_external(const std::string& uri,int64_t* native_code) noexcept {GError* error{};auto* context=neo_external_launch_context(gsk_renderer_set,webkit_dmabuf_disabled);const bool opened=g_app_info_launch_default_for_uri(uri.c_str(),context,&error);if(context)g_object_unref(context);if(error){*native_code=error->code;g_error_free(error);}return opened;}
 // GTK 4 has no public way to hand a widget a synthesized pointer event.
 neoastra_result_t neo_platform_view_move_pointer(neoastra_view_t* view,double,double) noexcept {auto* state=static_cast<gtk_view*>(view->platform);return !state||!state->widget?NEOASTRA_ERROR_NOT_INITIALIZED:NEOASTRA_ERROR_NOT_SUPPORTED;}
 neoastra_result_t neo_platform_view_open_devtools(neoastra_view_t* view) noexcept {

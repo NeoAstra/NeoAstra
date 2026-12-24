@@ -177,27 +177,60 @@ void test_renderer_is_gl_on_wayland_with_the_nvidia_driver() {
     assert(renderer("cairo", 22, false, true, true) == nullptr);
 }
 
+// The DMABUF renderer of WebKitGTK is turned off only where it freezes windows: KDE, Wayland, WebKitGTK 2.54. A value
+// of the variable, "0" and "" too, is the choice of the user.
+void test_dmabuf_renderer_is_off_on_kde_wayland_with_webkitgtk_2_54() {
+    const auto disable = [](const char* variable, bool wayland, const char* desktop, unsigned major, unsigned minor) {
+        return neo_webkit_disable_dmabuf({variable, wayland, desktop, major, minor});
+    };
+    assert(disable(nullptr, true, "KDE", 2, 54));
+    assert(disable(nullptr, true, "ubuntu:KDE", 2, 54));
+    assert(disable(nullptr, true, "kde", 2, 54));
+    assert(!disable("1", true, "KDE", 2, 54));
+    assert(!disable("0", true, "KDE", 2, 54));
+    assert(!disable("", true, "KDE", 2, 54));
+    assert(!disable(nullptr, false, "KDE", 2, 54));
+    assert(!disable(nullptr, true, "GNOME", 2, 54));
+    assert(!disable(nullptr, true, "NotKDE", 2, 54));
+    assert(!disable(nullptr, true, nullptr, 2, 54));
+    assert(!disable(nullptr, true, "KDE", 2, 52));
+    assert(!disable(nullptr, true, "KDE", 2, 56));
+    assert(!disable(nullptr, true, "KDE", 3, 54));
+}
+
 bool environment_has(const gchar* const* environment, const char* name) {
     for (auto* entry = environment; entry && *entry; ++entry)
         if (g_str_has_prefix(*entry, name) && (*entry)[strlen(name)] == '=') return true;
     return false;
 }
 
-// The applications that NeoAstra opens addresses with do not get the renderer it chose: in another version of GTK, the
-// same name is another renderer or a warning. A renderer of the user is theirs to pass on.
+// The applications that NeoAstra opens addresses with do not get the renderers it chose: in another version of GTK, the
+// same name is another renderer or a warning, and their web views need no workaround of ours. A renderer of the user is
+// theirs to pass on.
 void test_opened_applications_do_not_get_the_renderer_of_neoastra() {
     auto* before = g_strdup(g_getenv("GSK_RENDERER"));
+    auto* dmabuf_before = g_strdup(g_getenv("WEBKIT_DISABLE_DMABUF_RENDERER"));
     g_setenv("GSK_RENDERER", "gl", TRUE);
-    assert(neo_external_launch_context(false) == nullptr);
-    auto* context = neo_external_launch_context(true);
-    assert(context != nullptr);
-    auto* environment = g_app_launch_context_get_environment(context);
-    assert(!environment_has(environment, "GSK_RENDERER") && environment_has(environment, "XDG_DATA_HOME"));
-    g_strfreev(environment);
-    g_object_unref(context);
+    g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", "1", TRUE);
+    assert(neo_external_launch_context(false, false) == nullptr);
+    for (const bool renderer_set : {false, true})
+        for (const bool dmabuf_set : {false, true}) {
+            if (!renderer_set && !dmabuf_set) continue;
+            auto* context = neo_external_launch_context(renderer_set, dmabuf_set);
+            assert(context != nullptr);
+            auto* environment = g_app_launch_context_get_environment(context);
+            assert(environment_has(environment, "GSK_RENDERER") == !renderer_set);
+            assert(environment_has(environment, "WEBKIT_DISABLE_DMABUF_RENDERER") == !dmabuf_set);
+            assert(environment_has(environment, "XDG_DATA_HOME"));
+            g_strfreev(environment);
+            g_object_unref(context);
+        }
     if (before) g_setenv("GSK_RENDERER", before, TRUE);
     else g_unsetenv("GSK_RENDERER");
+    if (dmabuf_before) g_setenv("WEBKIT_DISABLE_DMABUF_RENDERER", dmabuf_before, TRUE);
+    else g_unsetenv("WEBKIT_DISABLE_DMABUF_RENDERER");
     g_free(before);
+    g_free(dmabuf_before);
 }
 
 int gsk_warnings{};
@@ -1557,6 +1590,7 @@ int main() {
     g_setenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1", TRUE);
 
     test_renderer_is_gl_on_wayland_with_the_nvidia_driver();
+    test_dmabuf_renderer_is_off_on_kde_wayland_with_webkitgtk_2_54();
     test_permission_kinds_follow_the_request_type();
     test_root_path_rules(base);
     test_root_removal_outlasts_a_writer(base);

@@ -32,12 +32,39 @@ inline bool neo_nvidia_driver_loaded() noexcept {
     return g_file_test("/sys/module/nvidia_drm", G_FILE_TEST_IS_DIR) || g_file_test("/proc/driver/nvidia/version", G_FILE_TEST_EXISTS);
 }
 
-// An application that opens an address gets the environment of this process, without the renderer that NeoAstra chose
-// for its own windows: the same name means another renderer, or a warning, in another version of GTK. Null when the
-// variable is not NeoAstra's. The caller releases the context.
-inline GAppLaunchContext* neo_external_launch_context(bool renderer_set_by_neoastra) noexcept {
-    if (!renderer_set_by_neoastra) return nullptr;
+struct neo_webkit_dmabuf_facts {
+    const char* variable{};  // WEBKIT_DISABLE_DMABUF_RENDERER, or null when it is not set.
+    bool wayland{};
+    const char* desktop{};   // XDG_CURRENT_DESKTOP, or null when it is not set.
+    unsigned webkit_major_version{};
+    unsigned webkit_minor_version{};
+};
+
+// On KDE Plasma Wayland with WebKitGTK 2.54 a window can stop painting while its page runs, unless the DMABUF renderer
+// of WebKitGTK is off: https://github.com/CodeAlta/CodeAlta/issues/706. Remove once a fixed WebKitGTK is known. A value
+// of the variable, "0" or an empty one too, is the choice of the user.
+inline bool neo_webkit_disable_dmabuf(const neo_webkit_dmabuf_facts& facts) noexcept {
+    if (facts.variable != nullptr || !facts.wayland || facts.desktop == nullptr ||
+        facts.webkit_major_version != 2 || facts.webkit_minor_version != 54)
+        return false;
+    // XDG_CURRENT_DESKTOP is a list separated by colons.
+    for (const char* name = facts.desktop;;) {
+        const auto* end = name;
+        while (*end != '\0' && *end != ':') ++end;
+        if (end - name == 3 && g_ascii_strncasecmp(name, "KDE", 3) == 0) return true;
+        if (*end == '\0') return false;
+        name = end + 1;
+    }
+}
+
+// An application that opens an address gets the environment of this process, without the renderers that NeoAstra chose
+// for its own windows: the same name means another renderer, or a warning, in another version of GTK, and the web views
+// of another application need no workaround of ours. Null when neither variable is NeoAstra's. The caller releases the
+// context.
+inline GAppLaunchContext* neo_external_launch_context(bool renderer_set_by_neoastra, bool dmabuf_set_by_neoastra) noexcept {
+    if (!renderer_set_by_neoastra && !dmabuf_set_by_neoastra) return nullptr;
     auto* context = g_app_launch_context_new();
-    g_app_launch_context_unsetenv(context, "GSK_RENDERER");
+    if (renderer_set_by_neoastra) g_app_launch_context_unsetenv(context, "GSK_RENDERER");
+    if (dmabuf_set_by_neoastra) g_app_launch_context_unsetenv(context, "WEBKIT_DISABLE_DMABUF_RENDERER");
     return context;
 }
