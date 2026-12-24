@@ -917,7 +917,8 @@ public sealed class ToolingTests
         var discovery = Path.Combine(fixture.Root, "discovery");
         var task = new NeoDevelopmentOrchestrator(factory, readiness) { McpDiscoveryDirectory = discovery }.RunAsync(project, CancellationToken.None);
         await readiness.Started.Task.WaitAsync(TimeSpan.FromSeconds(1)); readiness.Release.SetResult();
-        await factory.BackendStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
+        // The relay starts in between: its HttpListener looks up the name of the machine, which can take seconds.
+        await factory.BackendStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         // The backend gets the relay of the session, which `dotnet neoastra mcp` finds in the discovery file of the project.
         var relayUrl = new Uri(factory.Starts[2].Environment["NEOASTRA_MCP_URL"]);
         var relayToken = factory.Starts[2].Environment["NEOASTRA_MCP_TOKEN"];
